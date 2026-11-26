@@ -1,0 +1,111 @@
+import { reactive } from 'vue'
+import { type Track, errorMessage } from '../../domain/music'
+import { resolveLocalUrl } from '../../platform/desktop'
+import { createPlayer } from './engine'
+import { nextIndex, type PlayMode } from './queue'
+export const player = reactive({
+  queue: [] as Track[],
+  index: -1,
+  playing: false,
+  loading: false,
+  progress: 0,
+  duration: 0,
+  volume: 0.7,
+  error: '',
+  mode: 'sequence' as PlayMode,
+  lyric: '',
+})
+let engine: ReturnType<typeof createPlayer> | null = null
+let generation = 0
+let resolveOnline: (track: Track) => Promise<string> = async () => {
+  throw new Error('请先在设置中激活兼容的自定义音源')
+}
+export function setOnlineResolver(resolve: typeof resolveOnline) {
+  resolveOnline = resolve
+}
+export const currentTrack = () => player.queue[player.index]
+export function initPlayer() {
+  if (engine) return
+  const audio = new Audio()
+  engine = createPlayer(audio)
+  audio.addEventListener('timeupdate', () => {
+    player.progress = audio.currentTime
+  })
+  audio.addEventListener('loadedmetadata', () => {
+    player.duration = Number.isFinite(audio.duration) ? audio.duration : 0
+  })
+  audio.addEventListener('playing', () => {
+    player.playing = true
+    player.loading = false
+  })
+  audio.addEventListener('pause', () => {
+    player.playing = false
+  })
+  audio.addEventListener('ended', () => {
+    const index = nextIndex(player.index, player.queue.length, player.mode)
+    if (index !== null) void playIndex(index)
+  })
+  audio.addEventListener('error', () => {
+    player.loading = false
+    player.playing = false
+    player.error = '无法播放此音频，链接可能已失效或格式不受支持'
+  })
+}
+export async function playIndex(index: number) {
+  if (!engine || !player.queue[index]) return
+  const request = ++generation
+  engine.pause()
+  player.index = index
+  player.progress = 0
+  player.duration = 0
+  player.loading = true
+  player.error = ''
+  player.lyric = player.queue[index].lyric ?? ''
+  try {
+    const track = player.queue[index]
+    const url = track.source === 'local' ? await resolveLocalUrl(track) : await resolveOnline(track)
+    if (request !== generation) return
+    await engine.play(url)
+    if (request !== generation) return
+  } catch (e) {
+    if (request === generation) {
+      player.error = errorMessage(e)
+      player.loading = false
+      player.playing = false
+    }
+  }
+}
+export function playTracks(tracks: Track[], index = 0) {
+  player.queue = tracks.map((t) => ({ ...t }))
+  void playIndex(index)
+}
+export async function togglePlay() {
+  if (!engine || player.index < 0) return
+  try {
+    if (player.playing) engine.pause()
+    else if (player.error) await playIndex(player.index)
+    else await engine.audio.play()
+  } catch (e) {
+    player.error = errorMessage(e)
+  }
+}
+export function skip(step: number) {
+  const target = player.index + step
+  if (target >= 0 && target < player.queue.length) void playIndex(target)
+}
+export function seek(seconds: number) {
+  engine?.seek(seconds)
+}
+export function setVolume(value: number) {
+  player.volume = value
+  engine?.setVolume(value)
+}
+export function invalidateSourcePlayback() {
+  generation++
+  if (currentTrack()?.source !== 'local') {
+    engine?.pause()
+    player.loading = false
+  }
+}
+export const formatTime = (value: number) =>
+  `${Math.floor((value || 0) / 60)}:${String(Math.floor((value || 0) % 60)).padStart(2, '0')}`

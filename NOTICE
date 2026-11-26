@@ -1,0 +1,3 @@
+AI LX Music is a Tauri migration of LX Music Desktop (https://github.com/lyswhut/lx-music-desktop).
+Upstream author: lyswhut and contributors. Reused adapter code retains original attribution.
+The upstream Apache-2.0 license is included in LICENSE. Supplemental project terms are included in docs/UPSTREAM-TERMS.md.

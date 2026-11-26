@@ -1,0 +1,205 @@
+import { invoke, convertFileSrc } from '@tauri-apps/api/core'
+import workerUrl from './source.worker?worker&url'
+import { validateManifest, validateAudioUrl, scriptInfo, type SourceManifest } from './protocol'
+import { type Track, type Quality, errorMessage } from '../../domain/music'
+interface Pending {
+  resolve: (value: unknown) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+export class SourceRuntime {
+  private frame: HTMLIFrameElement | null = null
+  private token = ''
+  private pending = new Map<string, Pending>()
+  private requests = new Set<string>()
+  private init: Pending | null = null
+  private listener: ((event: MessageEvent) => void) | null = null
+  onHostApproval: (host: string) => void = () => {}
+  manifest: SourceManifest | null = null
+  async load(script: string): Promise<SourceManifest> {
+    this.dispose()
+    const token = crypto.randomUUID()
+    this.token = token
+    const harness = await fetch(workerUrl).then((r) => {
+      if (!r.ok) throw new Error('无法载入音源沙箱')
+      return r.text()
+    })
+    if (this.token !== token) throw new Error('初始化已取消')
+    const frame = document.createElement('iframe')
+    frame.hidden = true
+    frame.setAttribute('sandbox', 'allow-scripts')
+    this.frame = frame
+    frame.src = convertFileSrc('index.html', 'source-sandbox')
+    const info = scriptInfo(script)
+    const initialized = new Promise<SourceManifest>((resolve, reject) => {
+      this.init = {
+        resolve: (value) => resolve(value as SourceManifest),
+        reject,
+        timer: setTimeout(() => this.stop('音源初始化超时'), 5000),
+      }
+    })
+    this.listener = (event) => {
+      if (event.source !== frame.contentWindow) return
+      if (event.data?.kind === 'sandbox-ready') {
+        frame.contentWindow?.postMessage({ kind: 'start', token, harness, script, info }, '*')
+        return
+      }
+      if (event.data?.token !== token) return
+      const message = event.data.message
+      if (!message || typeof message !== 'object') return
+      void this.receive(message, script, info)
+    }
+    window.addEventListener('message', this.listener)
+    document.body.append(frame)
+    return initialized
+  }
+  private send(message: unknown) {
+    this.frame?.contentWindow?.postMessage({ token: this.token, message }, '*')
+  }
+  private async receive(message: any, script: string, info: Record<string, string>) {
+    if (message.kind === 'boot') {
+      this.send({ kind: 'load', script, info })
+      return
+    }
+    if (message.kind === 'inited') {
+      try {
+        const manifest = validateManifest(message.data)
+        manifest.name = info.name || '自定义音源'
+        this.manifest = manifest
+        if (this.init) {
+          clearTimeout(this.init.timer)
+          this.init.resolve(manifest)
+          this.init = null
+        }
+      } catch (e) {
+        this.stop(errorMessage(e))
+      }
+      return
+    }
+    if (message.kind === 'error') {
+      this.stop(String(message.message).slice(0, 1000))
+      return
+    }
+    if (message.kind === 'response') {
+      const pending = this.pending.get(message.id)
+      if (pending) {
+        clearTimeout(pending.timer)
+        this.pending.delete(message.id)
+        if (message.error) pending.reject(new Error(String(message.error)))
+        else pending.resolve(message.value)
+      }
+      return
+    }
+    if (message.kind === 'cancel-http') {
+      const id = `source-${message.id}`
+      if (this.requests.delete(id)) void invoke('cancel_request', { requestId: id }).catch(() => {})
+      return
+    }
+    if (message.kind === 'http') {
+      const frame = this.frame
+      const token = this.token
+      const id = String(message.id)
+      const requestId = `source-${id}`
+      if (id.length > 64 || this.requests.size >= 16) {
+        this.send({ kind: 'http-response', id, error: '请求过多' })
+        return
+      }
+      this.requests.add(requestId)
+      try {
+        const options = message.options ?? {}
+        if (options.formData) throw new Error('暂不支持 multipart formData')
+        const headers: Record<string, string> = { ...(options.headers ?? {}) }
+        let body = options.body
+        if (options.form) {
+          body = new URLSearchParams(options.form).toString()
+          headers['Content-Type'] = 'application/x-www-form-urlencoded'
+        } else if (body && typeof body === 'object') {
+          body = JSON.stringify(body)
+          headers['Content-Type'] ??= 'application/json'
+        }
+        if (body != null && typeof body !== 'string') throw new Error('不支持的请求体')
+        const response = await invoke('http_request', {
+          requestId,
+          request: {
+            url: message.url,
+            method: options.method ?? 'GET',
+            headers,
+            body: body ?? null,
+          },
+        })
+        if (this.frame === frame && this.token === token)
+          this.send({ kind: 'http-response', id, response })
+      } catch (e) {
+        if (this.frame === frame && this.token === token) {
+          if (
+            e &&
+            typeof e === 'object' &&
+            'code' in e &&
+            e.code === 'FAKE_IP_HOST' &&
+            'message' in e
+          )
+            this.onHostApproval(String(e.message))
+          this.send({ kind: 'http-response', id, error: errorMessage(e) })
+        }
+      } finally {
+        this.requests.delete(requestId)
+      }
+    }
+  }
+  async resolve(track: Track, quality: Quality): Promise<string> {
+    const support = this.manifest?.sources[track.source]
+    if (!support?.qualitys.includes(quality)) throw new Error('音源未激活或不支持当前平台 / 音质')
+    const id = crypto.randomUUID()
+    const result = await new Promise<unknown>((resolve, reject) => {
+      this.pending.set(id, {
+        resolve,
+        reject,
+        timer: setTimeout(() => this.stop('音源请求超时，请重新激活'), 20000),
+      })
+      this.send({
+        kind: 'request',
+        id,
+        data: {
+          source: track.source,
+          action: 'musicUrl',
+          info: {
+            type: quality,
+            musicInfo: track.sourceData ?? {
+              name: track.name,
+              singer: track.singer,
+              songmid: track.sourceId,
+              source: track.source,
+            },
+          },
+        },
+      })
+    })
+    return validateAudioUrl(result)
+  }
+  private stop(reason: string) {
+    const error = new Error(reason)
+    if (this.init) {
+      clearTimeout(this.init.timer)
+      this.init.reject(error)
+      this.init = null
+    }
+    for (const p of this.pending.values()) {
+      clearTimeout(p.timer)
+      p.reject(error)
+    }
+    this.pending.clear()
+    for (const requestId of this.requests)
+      void invoke('cancel_request', { requestId }).catch(() => {})
+    this.requests.clear()
+    if (this.listener) window.removeEventListener('message', this.listener)
+    this.listener = null
+    this.frame?.remove()
+    this.frame = null
+    this.manifest = null
+    this.token = ''
+  }
+  dispose() {
+    this.stop('音源已停用或重新载入')
+  }
+}
+export const sourceRuntime = new SourceRuntime()
