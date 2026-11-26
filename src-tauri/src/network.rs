@@ -62,10 +62,47 @@ pub async fn fetch_approved(req: HttpRequest, hosts: &HashSet<String>) -> Result
     fetch_with_policy(req, false, hosts).await
 }
 async fn fetch_with_policy(
-    mut req: HttpRequest,
+    req: HttpRequest,
     builtin_search: bool,
     approved_hosts: &HashSet<String>,
 ) -> Result<HttpResponse> {
+    let is_head = req.method.eq_ignore_ascii_case("HEAD");
+    let mut response = open_response(req, builtin_search, approved_hosts).await?;
+    let status_code = response.status().as_u16();
+    let headers = response
+        .headers()
+        .iter()
+        .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
+        .collect();
+    if !is_head
+        && response
+            .content_length()
+            .is_some_and(|n| n > 8 * 1024 * 1024)
+    {
+        return Err(AppError::new("SIZE", "响应超过 8 MB"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::new("NETWORK", e))?
+    {
+        if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+            return Err(AppError::new("SIZE", "响应超过 8 MB"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(HttpResponse {
+        status_code,
+        headers,
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+    })
+}
+pub async fn open_response(
+    mut req: HttpRequest,
+    builtin_search: bool,
+    approved_hosts: &HashSet<String>,
+) -> Result<reqwest::Response> {
     if req.body.as_ref().is_some_and(|b| b.len() > 2 * 1024 * 1024)
         || req.headers.len() > 64
         || req.url.len() > 8192
@@ -93,7 +130,13 @@ async fn fetch_with_policy(
             .collect();
         let fake_ip = |ip: IpAddr| matches!(ip, IpAddr::V4(v) if v.octets()[0] == 198 && (v.octets()[1] == 18 || v.octets()[1] == 19));
         let trusted = approved_hosts.contains(host)
-            || (builtin_search && ["search.kuwo.cn", "songsearch.kugou.com"].contains(&host));
+            || (builtin_search
+                && [
+                    "search.kuwo.cn",
+                    "songsearch.kugou.com",
+                    "raw.githubusercontent.com",
+                ]
+                .contains(&host));
         if !addresses.is_empty()
             && addresses
                 .iter()
@@ -116,7 +159,8 @@ async fn fetch_with_policy(
         let client = reqwest::Client::builder()
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(15))
+            .connect_timeout(Duration::from_secs(15))
+            .read_timeout(Duration::from_secs(20))
             .resolve_to_addrs(host, &addresses)
             .build()
             .map_err(|e| AppError::new("NETWORK", e))?;
@@ -154,7 +198,7 @@ async fn fetch_with_policy(
         if let Some(body) = &req.body {
             builder = builder.body(body.clone());
         }
-        let mut response = builder
+        let response = builder
             .send()
             .await
             .map_err(|e| AppError::new("NETWORK", e))?;
@@ -182,34 +226,7 @@ async fn fetch_with_policy(
             req.url = next.to_string();
             continue;
         }
-        let status_code = response.status().as_u16();
-        let headers = response
-            .headers()
-            .iter()
-            .filter_map(|(k, v)| Some((k.to_string(), v.to_str().ok()?.to_string())))
-            .collect();
-        if response
-            .content_length()
-            .is_some_and(|n| n > 8 * 1024 * 1024)
-        {
-            return Err(AppError::new("SIZE", "响应超过 8 MB"));
-        }
-        let mut bytes = Vec::new();
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| AppError::new("NETWORK", e))?
-        {
-            if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
-                return Err(AppError::new("SIZE", "响应超过 8 MB"));
-            }
-            bytes.extend_from_slice(&chunk);
-        }
-        return Ok(HttpResponse {
-            status_code,
-            headers,
-            body: String::from_utf8_lossy(&bytes).into_owned(),
-        });
+        return Ok(response);
     }
     Err(AppError::new("REDIRECT", "重定向次数过多"))
 }
@@ -335,5 +352,72 @@ mod live_tests {
                 Err(error) => panic!("{source}: {} {}", error.code, error.message),
             }
         }
+    }
+}
+
+pub async fn latest_source(name: &str) -> Result<serde_json::Value> {
+    if ![
+        "changqing",
+        "feichangdao",
+        "fish",
+        "flower",
+        "grass",
+        "helloworld",
+        "huanyin",
+        "huibq",
+        "hyw",
+        "ikun",
+        "jiexiang",
+        "juhe",
+        "qdy",
+        "qingliang",
+        "sixyin",
+        "suyin",
+        "xinghai",
+        "xinglan",
+        "yuningxi",
+    ]
+    .contains(&name)
+    {
+        return Err(AppError::new("SOURCE", "不支持的仓库音源标识"));
+    }
+    let url =
+        format!("https://raw.githubusercontent.com/pdone/lx-music-source/main/{name}/latest.js");
+    let result = fetch_with_policy(
+        HttpRequest {
+            url: url.clone(),
+            method: "GET".into(),
+            headers: HashMap::new(),
+            body: None,
+        },
+        true,
+        &HashSet::new(),
+    )
+    .await?;
+    if result.status_code != 200 {
+        return Err(AppError::new(
+            "HTTP",
+            format!("仓库返回 HTTP {}", result.status_code),
+        ));
+    }
+    if result.body.len() > 2 * 1024 * 1024 || !result.body.contains("@name") {
+        return Err(AppError::new("SCRIPT", "仓库返回的脚本过大或缺少元信息"));
+    }
+    Ok(serde_json::json!({"script": result.body,"url":url}))
+}
+
+#[cfg(test)]
+mod repository_live_tests {
+    #[tokio::test]
+    #[ignore = "requires the user-selected GitHub source repository"]
+    async fn latest_source_smoke() {
+        let value = super::latest_source("qingliang").await.unwrap();
+        let script = value["script"].as_str().unwrap();
+        assert!(script.contains("globalThis.lx"));
+        println!(
+            "qingliang: {} bytes downloaded from {}",
+            script.len(),
+            value["url"]
+        );
     }
 }

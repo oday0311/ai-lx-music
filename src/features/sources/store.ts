@@ -2,7 +2,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { reactive } from 'vue'
 import { sourceRuntime } from './runtime'
 import { scriptInfo, type SourceManifest } from './protocol'
-import { loadScript, saveScript, native } from '../../platform/desktop'
+import { loadScript, saveScript, native, registerRemoteMedia } from '../../platform/desktop'
 import { setOnlineResolver, invalidateSourcePlayback } from '../player/store'
 import { errorMessage, type Quality } from '../../domain/music'
 export const sources = reactive({
@@ -30,6 +30,8 @@ export async function activateSource() {
   try {
     const manifest = await sourceRuntime.load(sources.script)
     sources.manifest = manifest
+    const available = Object.values(manifest.sources).flatMap((source) => source?.qualitys ?? [])
+    if (!available.includes(sources.quality)) sources.quality = available[0] ?? '128k'
     sources.active = true
   } catch (e) {
     sources.error = errorMessage(e)
@@ -54,8 +56,11 @@ export async function replaceSource(script: string) {
 setOnlineResolver(async (track) => {
   if (!sources.active) throw new Error('请先在设置中激活兼容的自定义音源')
   try {
-    return await sourceRuntime.resolve(track, sources.quality)
+    const url = await sourceRuntime.resolve(track, sources.quality)
+    return await registerRemoteMedia(url)
   } catch (e) {
+    if (e && typeof e === 'object' && 'code' in e && e.code === 'FAKE_IP_HOST' && 'message' in e)
+      sourceRuntime.onHostApproval(String(e.message))
     if (!sourceRuntime.manifest) sources.active = false
     throw e
   }

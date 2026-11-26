@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { library, mutateLibrary } from '../library/store'
 import { player } from '../player/store'
-import { importLyric, importScript } from '../../platform/desktop'
+import { importLyric, importScript, downloadSourceScript } from '../../platform/desktop'
 import { errorMessage } from '../../domain/music'
 import {
   sources,
@@ -14,6 +14,48 @@ import {
 import { computed, ref } from 'vue'
 import Icon from '../../components/Icon.vue'
 const error = ref('')
+const repositorySource = ref('qingliang')
+const downloading = ref(false)
+const pendingUrl = ref('')
+const pendingHash = ref('')
+const catalog = [
+  'qingliang',
+  'changqing',
+  'feichangdao',
+  'fish',
+  'flower',
+  'grass',
+  'helloworld',
+  'huanyin',
+  'huibq',
+  'hyw',
+  'ikun',
+  'jiexiang',
+  'juhe',
+  'qdy',
+  'sixyin',
+  'suyin',
+  'xinghai',
+  'xinglan',
+  'yuningxi',
+]
+async function fetchLatest() {
+  downloading.value = true
+  error.value = ''
+  try {
+    const result = await downloadSourceScript(repositorySource.value)
+    pendingScript.value = result.script
+    pendingUrl.value = result.url
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(result.script))
+    pendingHash.value = Array.from(new Uint8Array(hash), (b) =>
+      b.toString(16).padStart(2, '0'),
+    ).join('')
+  } catch (e) {
+    error.value = errorMessage(e)
+  } finally {
+    downloading.value = false
+  }
+}
 const confirmRemove = ref(false)
 const pendingScript = ref<string | null>(null)
 const metadata = computed(sourceMetadata)
@@ -45,6 +87,8 @@ async function lyric() {
 }
 async function chooseScript() {
   try {
+    pendingUrl.value = ''
+    pendingHash.value = ''
     pendingScript.value = await importScript()
   } catch (e) {
     error.value = errorMessage(e)
@@ -84,6 +128,19 @@ async function removeScript() {
       <button class="button" @click="theme">
         {{ library.data.settings.theme === 'light' ? '切换深色' : '切换浅色' }}
       </button>
+    </div>
+    <div class="settings-card">
+      <div>
+        <h3>从音源仓库获取最新脚本</h3>
+        <p>pdone/lx-music-source · 每次点击获取 main 分支的 latest.js。</p>
+      </div>
+      <div class="button-row">
+        <select v-model="repositorySource" aria-label="仓库音源">
+          <option v-for="item in catalog" :key="item" :value="item">{{ item }}</option></select
+        ><button class="button" :disabled="downloading" @click="fetchLatest">
+          {{ downloading ? '获取中…' : '获取最新' }}
+        </button>
+      </div>
     </div>
     <div class="settings-card">
       <div>
@@ -159,6 +216,9 @@ async function removeScript() {
               ? '将移除当前保存的脚本并停用音源。'
               : '请确认脚本来源可信。脚本激活后可以通过受控网络访问公开网站；不会获得文件系统和系统命令权限。导入会替换当前脚本。'
           }}
+        </p>
+        <p v-if="pendingUrl" class="script-origin">
+          来源：{{ pendingUrl }}<br />SHA-256：{{ pendingHash }}
         </p>
         <pre v-if="pendingScript" class="script-preview">{{ pendingScript.slice(0, 500) }}</pre>
         <div class="button-row modal-actions">

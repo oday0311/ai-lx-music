@@ -344,3 +344,42 @@ pub async fn search_music(
         .remove(&request_id);
     result
 }
+
+#[tauri::command]
+pub async fn register_remote_media(
+    window: WebviewWindow,
+    proxy: State<'_, crate::media_proxy::MediaProxy>,
+    hosts: State<'_, SourceHosts>,
+    url: String,
+) -> Result<String> {
+    main_only(&window)?;
+    let approved = hosts
+        .0
+        .lock()
+        .map_err(|e| AppError::new("LOCK", e))?
+        .clone();
+    proxy.register(url, approved).await
+}
+#[tauri::command]
+pub fn revoke_remote_media(
+    window: WebviewWindow,
+    proxy: State<'_, crate::media_proxy::MediaProxy>,
+    url: String,
+) -> Result<()> {
+    main_only(&window)?;
+    proxy.revoke(&url)
+}
+
+#[tauri::command]
+pub async fn download_source_script(
+    window: WebviewWindow,
+    name: String,
+) -> Result<serde_json::Value> {
+    main_only(&window)?;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        crate::network::latest_source(&name),
+    )
+    .await
+    .map_err(|_| AppError::new("TIMEOUT", "下载音源脚本超时"))?
+}

@@ -7,6 +7,7 @@
 | lx.EVENT_NAMES | request / inited / updateAlert 常量 | updateAlert 调用明确拒绝 |
 | lx.on('request', handler) | 传递 source/action/info，异步结果 | 宿主协议单测 |
 | lx.send('inited', data) | 平台、action、quality 声明交集 | 协议测试与原生初始化 |
+| globalThis.lx | Worker 全局只读绑定，与函数参数保持同一对象 | 兼容用户指定仓库脚本的宿主接口用法 |
 | lx.env / version | desktop / 2.0.0 | 声明 LX 协议版本，非完全兼容保证 |
 | lx.currentScriptInfo | name/description/version/author/homepage/rawScript | 从脚本注释解析 |
 | lx.request | 方法、headers、文本/JSON body、form、回调、取消 | Rust HTTP；20 秒总超时，8 MB 响应上限 |
@@ -34,3 +35,9 @@
 ## 验证脚本
 
 `tests/sources/fixtures/contract-source.js` 仅验证隔离、MD5、压缩、初始化；返回 example.com 契约链接，不是可用音乐源。不得把该脚本的激活成功写成真实在线音乐播放成功。
+
+## 用户指定仓库
+
+设置支持从 https://github.com/pdone/lx-music-source 获取当前 main 分支各目录的 latest.js，显示来源 URL 和 SHA-256，确认导入后仍需手动激活。已实际下载并保存轻量音源 2.1.0；取回成功不等于所有解析服务可用。第三方脚本不内置于发行包。
+
+宿主会拒绝超过 2 MB、深度超过 10、字段过多、循环引用或包含非 JSON 对象类型的 Worker 消息；共享但不循环的数组可正常传输。此限制不消除 structured clone 本身的内存开销。

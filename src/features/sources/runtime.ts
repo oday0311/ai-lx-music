@@ -1,6 +1,12 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core'
 import workerUrl from './source.worker?worker&url'
-import { validateManifest, validateAudioUrl, scriptInfo, type SourceManifest } from './protocol'
+import {
+  validateManifest,
+  validateAudioUrl,
+  scriptInfo,
+  assertSourceMessage,
+  type SourceManifest,
+} from './protocol'
 import { type Track, type Quality, errorMessage } from '../../domain/music'
 interface Pending {
   resolve: (value: unknown) => void
@@ -47,6 +53,12 @@ export class SourceRuntime {
       if (event.data?.token !== token) return
       const message = event.data.message
       if (!message || typeof message !== 'object') return
+      try {
+        assertSourceMessage(message)
+      } catch (e) {
+        this.stop(errorMessage(e))
+        return
+      }
       void this.receive(message, script, info)
     }
     window.addEventListener('message', this.listener)

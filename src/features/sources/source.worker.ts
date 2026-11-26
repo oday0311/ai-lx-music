@@ -88,6 +88,7 @@ scope.onmessage = async (event) => {
   try {
     if (message.kind === 'load') {
       lx.currentScriptInfo = { ...message.info, rawScript: message.script }
+      if (!Object.hasOwn(globalThis, 'lx')) Object.defineProperty(globalThis, 'lx', { value: lx })
       new Function('lx', message.script)(lx)
     } else if (message.kind === 'request') {
       if (!events.request) throw new Error('音源未注册 request 处理器')

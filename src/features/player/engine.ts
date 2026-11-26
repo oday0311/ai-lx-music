@@ -16,6 +16,11 @@ export function createPlayer(audio: HTMLAudioElement) {
     setVolume(volume: number) {
       audio.volume = Math.max(0, Math.min(1, volume))
     },
+    reset() {
+      audio.pause()
+      audio.removeAttribute('src')
+      audio.load()
+    },
     dispose() {
       audio.pause()
       audio.removeAttribute('src')

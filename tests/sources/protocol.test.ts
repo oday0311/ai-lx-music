@@ -21,3 +21,34 @@ it('rejects executable or local URLs', () => {
   ])
     expect(() => validateAudioUrl(url)).toThrow()
 })
+
+it('rejects oversized and recursive source messages', async () => {
+  const { assertSourceMessage } = await import('../../src/features/sources/protocol')
+  expect(() =>
+    assertSourceMessage({
+      kind: 'http',
+      id: '1',
+      options: { body: 'a'.repeat(2 * 1024 * 1024 + 1) },
+    }),
+  ).toThrow()
+  const cyclic: any = { kind: 'inited' }
+  cyclic.data = cyclic
+  expect(() => assertSourceMessage(cyclic)).toThrow()
+})
+
+it('rejects unsupported binary payloads even when they have no enumerable fields', async () => {
+  const { assertSourceMessage } = await import('../../src/features/sources/protocol')
+  expect(() =>
+    assertSourceMessage({ kind: 'http', options: { body: new ArrayBuffer(8) } }),
+  ).toThrow()
+})
+it('allows shared non-cyclic manifest arrays', async () => {
+  const { assertSourceMessage } = await import('../../src/features/sources/protocol')
+  const qualities = ['128k']
+  expect(() =>
+    assertSourceMessage({
+      kind: 'inited',
+      data: { sources: { kw: { qualitys: qualities }, kg: { qualitys: qualities } } },
+    }),
+  ).not.toThrow()
+})

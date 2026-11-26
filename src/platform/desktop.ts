@@ -14,3 +14,12 @@ export const importLyric = () => invoke<string | null>('import_lyric')
 export const importScript = () => invoke<string | null>('import_script')
 export const loadScript = () => invoke<string | null>('load_script')
 export const saveScript = (script: string) => invoke<void>('save_script', { script })
+
+export const registerRemoteMedia = (url: string) => invoke<string>('register_remote_media', { url })
+export const revokeRemoteMedia = (url: string) =>
+  /^http:\/\/127\.0\.0\.1:\d+\/audio\//.test(url)
+    ? invoke<void>('revoke_remote_media', { url })
+    : Promise.resolve()
+
+export const downloadSourceScript = (name: string) =>
+  invoke<{ script: string; url: string }>('download_source_script', { name })

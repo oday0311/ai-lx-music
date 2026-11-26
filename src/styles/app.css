@@ -708,3 +708,9 @@ h1 {
   color: var(--muted);
   margin-top: 16px;
 }
+
+.script-origin {
+  overflow-wrap: anywhere;
+  font-size: 10px !important;
+  margin-top: 12px;
+}

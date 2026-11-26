@@ -22,6 +22,8 @@ npm run tauri build
 - 本地音乐导入与播放、歌单管理、SQLite 存储和 JSON 备份。
 - 酷我/酷狗搜索、分页和收藏。
 - 自定义源的基础协议、独立沙箱和手动激活；兼容范围有限。
+- 设置中可直接从 pdone/lx-music-source 获取最新脚本，核对 URL 与 SHA-256 后导入。
+- 远程音频通过 Rust 流式代理，支持 Range 并校验上游目标。
 - 深浅主题、进度/音量/队列控制及本地 LRC 歌词。
 
 下载、榜单、在线歌单、同步和桌面集成尚未完成，详见 [迁移清单](docs/MIGRATION.md)。外部真实音源兼容与在线播放尚未联调验证，详见 [兼容范围](docs/SOURCE-COMPATIBILITY.md)。

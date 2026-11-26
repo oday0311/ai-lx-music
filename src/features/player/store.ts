@@ -1,6 +1,6 @@
 import { reactive } from 'vue'
 import { type Track, errorMessage } from '../../domain/music'
-import { resolveLocalUrl } from '../../platform/desktop'
+import { resolveLocalUrl, revokeRemoteMedia } from '../../platform/desktop'
 import { createPlayer } from './engine'
 import { nextIndex, type PlayMode } from './queue'
 export const player = reactive({
@@ -54,7 +54,10 @@ export function initPlayer() {
 export async function playIndex(index: number) {
   if (!engine || !player.queue[index]) return
   const request = ++generation
-  engine.pause()
+  const previousUrl = engine.audio.src
+  engine.reset()
+  void revokeRemoteMedia(previousUrl).catch(() => {})
+  player.playing = false
   player.index = index
   player.progress = 0
   player.duration = 0
@@ -64,7 +67,10 @@ export async function playIndex(index: number) {
   try {
     const track = player.queue[index]
     const url = track.source === 'local' ? await resolveLocalUrl(track) : await resolveOnline(track)
-    if (request !== generation) return
+    if (request !== generation) {
+      void revokeRemoteMedia(url).catch(() => {})
+      return
+    }
     await engine.play(url)
     if (request !== generation) return
   } catch (e) {
@@ -101,11 +107,19 @@ export function setVolume(value: number) {
   engine?.setVolume(value)
 }
 export function invalidateSourcePlayback() {
+  const track = currentTrack()
+  if (!track || track.source === 'local') return
   generation++
-  if (currentTrack()?.source !== 'local') {
-    engine?.pause()
-    player.loading = false
+  if (engine) {
+    const url = engine.audio.src
+    engine.reset()
+    void revokeRemoteMedia(url).catch(() => {})
   }
+  player.playing = false
+  player.loading = false
+  player.progress = 0
+  player.duration = 0
+  player.error = '音源已更改，请重新播放以获取链接'
 }
 export const formatTime = (value: number) =>
   `${Math.floor((value || 0) / 60)}:${String(Math.floor((value || 0) % 60)).padStart(2, '0')}`

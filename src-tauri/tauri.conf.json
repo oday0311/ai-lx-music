@@ -22,7 +22,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https: data:; media-src 'self' asset: http://asset.localhost https: http: blob:; connect-src ipc: http://ipc.localhost 'self'; worker-src 'self' blob:; frame-src source-sandbox: http://source-sandbox.localhost",
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' asset: http://asset.localhost https: data:; media-src 'self' asset: http://asset.localhost http://127.0.0.1:* blob:; connect-src ipc: http://ipc.localhost 'self'; worker-src 'self' blob:; frame-src source-sandbox: http://source-sandbox.localhost",
       "assetProtocol": {
         "enable": true,
         "scope": []

@@ -6,13 +6,13 @@
 
 | 命令 | 结果 |
 |---|---|
-| npm test | 8 个测试文件，26 项通过，0 失败 |
+| npm test | 9 个测试文件，31 项通过，0 失败 |
 | npm run build | vue-tsc 与 Vite 构建通过 |
 | npm run format:check | 通过 |
-| cargo test --manifest-path src-tauri/Cargo.toml | 5 项本地测试通过；1 项真实网络测试默认忽略 |
+| cargo test --manifest-path src-tauri/Cargo.toml | 7 项本地测试通过；3 项真实网络测试默认忽略 |
 | cargo check --manifest-path src-tauri/Cargo.toml | 通过 |
 | cargo test --manifest-path src-tauri/Cargo.toml platform_search_smoke -- --ignored --nocapture | 单独运行通过：kw / kg 各返回 30 条结果 |
-| npm run tauri build -- --bundles app | macOS arm64 Release 应用生成，15.14 MiB |
+| npm run tauri build -- --bundles app | macOS arm64 Release 应用生成，15.80 MiB |
 | git -C ../lx-music-desktop status --short | 无输出；原仓库未改动 |
 
 最终应用位置：`src-tauri/target/release/bundle/macos/AI LX Music.app`。签名为 linker ad-hoc，无 Developer ID，无公证；仅用于本机验证。
@@ -35,6 +35,15 @@
 2. 生命周期测试以固定微任务次数等待沙箱，iframe 尚未创建就断言；改为等待具体 DOM 条件，相关 3 项测试通过。
 3. 本机 DNS 使用 198.18/15 Fake-IP，原先所有请求被策略拦截。固定搜索域名允许代理映射；任意自定义源域名需要用户逐个授权。授权入口已实现，尚未完整原生联调逐域名确认流程。
 4. 格式化移除了 Vue 模板中多语句事件的分号，触发编译错误；改用具名函数。重新运行 26 项测试、前端构建和 Release 打包通过。
+
+## 只读审查后的修复与追加验证
+
+- 只读审查发现远程媒体绕过网络校验、音源变更打断本地加载、旧媒体 URL 可被继续播放；均已用代码与测试复核并修复。
+- 远程媒体通过 Rust loopback 流式代理，每个随机令牌映射一个已核验的 URL。预检与每次媒体请求均执行 DNS 固定、重定向与目标检查；主窗口 CSP 不再允许直接加载任意远程音频。
+- 二次只读审查确认三个主要问题已修复。后续补齐 Content-Encoding 传递、identity 请求和非 JSON 消息类型拒绝。
+- 播放状态的 2 项新增回归测试、消息边界的 3 项新增测试通过。
+- `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored --nocapture` 的 3 项真实网络测试通过：两个平台搜索、用户指定 GitHub 仓库获取、公开 CC0 音频 Range 32 字节及撤销令牌后 404。
+- 应用内“从音源仓库获取最新脚本”已实际获取并保存 qingliang 2.1.0；SHA-256：f5d589c4ebe583800b25fe12e35dfd4f807f1758bfbea83054df4b9a4f95aa29。来源为 https://raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js 。当前等待用户确认外部脚本激活。
 
 ## 尚未验证或未迁移
 
