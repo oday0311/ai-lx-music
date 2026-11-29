@@ -1,4 +1,5 @@
 use crate::error::{AppError, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -24,6 +25,17 @@ pub struct HttpResponse {
     pub status_code: u16,
     pub headers: HashMap<String, String>,
     pub body: String,
+    pub raw_base64: String,
+}
+impl HttpResponse {
+    fn from_bytes(status_code: u16, headers: HashMap<String, String>, bytes: &[u8]) -> Self {
+        Self {
+            status_code,
+            headers,
+            body: String::from_utf8_lossy(bytes).into_owned(),
+            raw_base64: STANDARD.encode(bytes),
+        }
+    }
 }
 pub fn public_ip(ip: IpAddr) -> bool {
     match ip {
@@ -92,11 +104,7 @@ async fn fetch_with_policy(
         }
         bytes.extend_from_slice(&chunk);
     }
-    Ok(HttpResponse {
-        status_code,
-        headers,
-        body: String::from_utf8_lossy(&bytes).into_owned(),
-    })
+    Ok(HttpResponse::from_bytes(status_code, headers, &bytes))
 }
 pub async fn open_response(
     mut req: HttpRequest,
@@ -419,5 +427,31 @@ mod repository_live_tests {
             script.len(),
             value["url"]
         );
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+
+    #[test]
+    fn response_serialization_preserves_non_utf8_bytes() {
+        let response = HttpResponse::from_bytes(200, HashMap::new(), &[255, 0, 128]);
+        let json = serde_json::to_value(response).unwrap();
+        assert_eq!(json["rawBase64"], "/wCA");
+        assert_eq!(json["body"], "\u{fffd}\0\u{fffd}");
+        assert_eq!(json["statusCode"], 200);
+    }
+
+    #[test]
+    fn response_serialization_preserves_json_text_and_empty_bytes() {
+        let response = HttpResponse::from_bytes(200, HashMap::new(), br#"{"ok":true}"#);
+        let json = serde_json::to_value(response).unwrap();
+        assert_eq!(json["body"], r#"{"ok":true}"#);
+        assert_eq!(json["rawBase64"], "eyJvayI6dHJ1ZX0=");
+        let empty = HttpResponse::from_bytes(204, HashMap::new(), &[]);
+        let json = serde_json::to_value(empty).unwrap();
+        assert_eq!(json["body"], "");
+        assert_eq!(json["rawBase64"], "");
     }
 }

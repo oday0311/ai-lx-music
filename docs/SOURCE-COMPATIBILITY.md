@@ -11,7 +11,7 @@
 | lx.env / version | desktop / 2.0.0 | 声明 LX 协议版本，非完全兼容保证 |
 | lx.currentScriptInfo | name/description/version/author/homepage/rawScript | 从脚本注释解析 |
 | lx.request | 方法、headers、文本/JSON body、form、回调、取消 | Rust HTTP；20 秒总超时，8 MB 响应上限 |
-| request response | statusCode / headers / bytes / raw / body | body 尝试 JSON 解析；raw 由 UTF-8 文本重建，二进制响应不完全兼容 |
+| request response | statusCode / headers / bytes / raw / body | body 尝试 JSON 解析；raw 从 Rust 保留的字节经 base64 传输后构造 Buffer，bytes 为原字节长度；覆盖非 UTF-8、NUL、JSON、中文与空回包测试。请求体仍限文本/JSON/form |
 | request timeout 选项 | 未逐请求支持 | 统一使用宿主超时；不假装兼容原 60 秒行为 |
 | multipart formData | 不支持 | 明确返回错误 |
 | buffer.from / bufToString | npm buffer | 原生 zlib 往返测试 |
@@ -41,3 +41,9 @@
 设置支持从 https://github.com/pdone/lx-music-source 获取当前 main 分支各目录的 latest.js，显示来源 URL 和 SHA-256，确认导入后仍需手动激活。已实际下载并保存轻量音源 2.1.0；取回成功不等于所有解析服务可用。第三方脚本不内置于发行包。
 
 宿主会拒绝超过 2 MB、深度超过 10、字段过多、循环引用或包含非 JSON 对象类型的 Worker 消息；共享但不循环的数组可正常传输。此限制不消除 structured clone 本身的内存开销。
+
+## 2026-11-29：HTTP 字节保真
+
+原生响应增加 rawBase64 字段，与文本 body 从同一受限字节缓冲构造。Worker 不再从有损 UTF-8 文本反推 raw；对脚本隐藏传输字段，保留既有 statusCode、headers、statusMessage、body 回调结构。原生读取仍限制 8 MiB；base64 约增加三分之一编码体积，且同时保留文本副本。Worker → 主窗口的 2 MiB 脚本消息限制不用于这个反方向的宿主 HTTP 响应；该路径由原生读取限额控制。
+
+本轮验证为 Rust 序列化和真实 Worker 消息处理测试，不表示已验证任意第三方脚本的完整播放。RSA、multipart、二进制请求体、逐请求 timeout 仍未补齐。

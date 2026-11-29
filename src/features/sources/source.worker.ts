@@ -113,11 +113,13 @@ scope.onmessage = async (event) => {
           try {
             body = JSON.parse(resp.body)
           } catch {}
+          const { rawBase64, ...metadata } = resp
+          const raw = Buffer.from(rawBase64, 'base64')
           const response = {
-            ...resp,
+            ...metadata,
             statusMessage: '',
-            bytes: Buffer.byteLength(resp.body),
-            raw: Buffer.from(resp.body),
+            bytes: raw.length,
+            raw,
             body,
           }
           callback(null, response, body)

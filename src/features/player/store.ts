@@ -42,6 +42,8 @@ export function initPlayer() {
     player.playing = false
   })
   audio.addEventListener('ended', () => {
+    player.playing = false
+    player.loading = false
     const index = nextIndex(player.index, player.queue.length, player.mode)
     if (index !== null) void playIndex(index)
   })
@@ -86,13 +88,14 @@ export function playTracks(tracks: Track[], index = 0) {
   void playIndex(index)
 }
 export async function togglePlay() {
-  if (!engine || player.index < 0) return
+  if (!engine || player.index < 0 || player.loading) return
+  const request = generation
   try {
     if (player.playing) engine.pause()
     else if (player.error) await playIndex(player.index)
     else await engine.audio.play()
   } catch (e) {
-    player.error = errorMessage(e)
+    if (request === generation) player.error = errorMessage(e)
   }
 }
 export function skip(step: number) {
