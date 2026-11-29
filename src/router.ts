@@ -2,6 +2,9 @@ import { createRouter, createWebHashHistory } from 'vue-router'
 import LibraryView from './features/library/LibraryView.vue'
 import SearchView from './features/search/SearchView.vue'
 import SettingsView from './features/sources/SettingsView.vue'
+import PlaylistsView from './features/discovery/PlaylistsView.vue'
+import PlaylistDetailView from './features/discovery/PlaylistDetailView.vue'
+import LeaderboardView from './features/discovery/LeaderboardView.vue'
 import PendingView from './components/PendingView.vue'
 export default createRouter({
   history: createWebHashHistory(),
@@ -12,18 +15,15 @@ export default createRouter({
     { path: '/setting', component: SettingsView },
     {
       path: '/songList/list',
-      component: PendingView,
-      props: { title: '发现歌单', description: '在线歌单浏览将在平台适配完成后开放。' },
+      component: PlaylistsView,
     },
     {
       path: '/songList/detail',
-      component: PendingView,
-      props: { title: '歌单详情', description: '在线歌单详情尚未迁移。' },
+      component: PlaylistDetailView,
     },
     {
       path: '/leaderboard',
-      component: PendingView,
-      props: { title: '排行榜', description: '排行榜将在平台适配完成后开放。' },
+      component: LeaderboardView,
     },
     {
       path: '/download',

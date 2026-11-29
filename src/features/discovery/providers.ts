@@ -1,0 +1,295 @@
+// Platform field mappings adapted from LX Music Desktop (lyswhut and contributors).
+import { invoke } from '@tauri-apps/api/core'
+import type { Track } from '../../domain/music'
+import type {
+  DiscoverySource,
+  DiscoveryOperation,
+  DiscoverySort,
+  DiscoveryItem,
+  ItemPage,
+  SongPage,
+} from './types'
+const decode = (value: unknown): string => {
+  const el = document.createElement('textarea')
+  el.innerHTML = String(value ?? '')
+  return el.value
+}
+function description(value: unknown): string {
+  if (typeof value !== 'string') return ''
+  const template = document.createElement('template')
+  template.innerHTML = value
+  template.content.querySelectorAll('script, style').forEach((node) => node.remove())
+  template.content.querySelectorAll('br').forEach((node) => node.replaceWith('\n'))
+  return template.content.textContent ?? ''
+}
+const number = (value: unknown): number | undefined => {
+  if (value === undefined || value === null || value === '') return
+  const n = Number(value)
+  return Number.isFinite(n) && n >= 0 ? n : undefined
+}
+export function safeArtwork(value: unknown): string | undefined {
+  try {
+    const u = new URL(String(value ?? '').replace('{size}', '240'))
+    if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return
+    if (
+      !['kugou.com', 'kgimg.com', 'kuwo.cn'].some(
+        (h) => u.hostname === h || u.hostname.endsWith('.' + h),
+      )
+    )
+      return
+    u.protocol = 'https:'
+    return u.href
+  } catch {
+    return
+  }
+}
+function check(raw: any, source: DiscoverySource) {
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    Array.isArray(raw) ||
+    (source === 'kg' && (raw.status !== 1 || (raw.errcode !== undefined && raw.errcode !== 0))) ||
+    (source === 'kw' &&
+      ((raw.code !== undefined && raw.code !== 200) ||
+        (raw.result !== undefined && raw.result !== 'ok')))
+  )
+    throw new Error('平台返回错误或访问受限，请稍后重试')
+}
+function rows(value: unknown): any[] {
+  if (!Array.isArray(value)) throw new Error('平台返回格式变化，请稍后重试')
+  return value
+}
+const stable = (v: unknown) =>
+  v !== null && v !== undefined && String(v) !== '' && String(v) !== '0' ? String(v) : ''
+export function normalizeItems(
+  source: DiscoverySource,
+  operation: 'playlists' | 'boards',
+  raw: unknown,
+  page: number,
+): ItemPage {
+  const d = raw as any
+  check(d, source)
+  let list: any[], total: number | undefined
+  if (operation === 'playlists') {
+    list = rows(source === 'kw' ? d.data?.data : d.special_db)
+    total = source === 'kw' ? number(d.data?.total) : undefined
+  } else list = rows(source === 'kw' ? d.child : d.data?.info)
+  const seen = new Set<string>()
+  const items: DiscoveryItem[] = []
+  for (const row of list) {
+    if (
+      source === 'kw' &&
+      (operation === 'playlists' ? String(row.digest) !== '8' : String(row.source) !== '1')
+    )
+      continue
+    if (source === 'kg' && operation === 'boards' && Number(row.isvol) !== 1) continue
+    const id = stable(
+      operation === 'playlists'
+        ? source === 'kw'
+          ? row.id
+          : row.specialid
+        : source === 'kw'
+          ? row.sourceid
+          : row.rankid,
+    )
+    if (!/^\d+$/.test(id) || seen.has(id)) continue
+    seen.add(id)
+    items.push({
+      id,
+      name: decode(row.name ?? row.specialname ?? row.rankname) || '未命名',
+      description: description(row.desc ?? row.intro ?? row.info),
+      author: decode(row.uname ?? row.nickname),
+      artwork: safeArtwork(row.img ?? row.pic ?? row.imgurl),
+    })
+  }
+  return {
+    items,
+    page,
+    total,
+    hasMore:
+      page < 1000 &&
+      operation === 'playlists' &&
+      list.length >= 20 &&
+      (total === undefined || page * 20 < total),
+  }
+}
+function kuwoTypes(row: Record<string, unknown>): { type: string; size: string }[] {
+  const seen = new Set<string>()
+  return String(row.N_MINFO ?? row.n_minfo ?? '')
+    .split(';')
+    .flatMap((info) => {
+      const match = info.match(/level:(\w+),bitrate:(\d+),format:(\w+),size:([\w.]+)/)
+      const type =
+        match &&
+        ({ 128: '128k', 320: '320k', 2000: 'flac', 4000: 'flac24bit' } as Record<string, string>)[
+          match[2]
+        ]
+      if (!match || !type || seen.has(type)) return []
+      seen.add(type)
+      return [{ type, size: match[4].toUpperCase() }]
+    })
+}
+export function normalizeTracks(
+  source: DiscoverySource,
+  operation: 'playlist' | 'board',
+  raw: unknown,
+  page: number,
+): SongPage {
+  const d = raw as any
+  let meta: any, songs: any[], total: number | undefined
+  if (source === 'kg') {
+    const s = operation === 'playlist' ? d?.songs : d
+    meta = operation === 'playlist' ? d?.info : d
+    check(s, source)
+    check(meta, source)
+    songs = rows(s.data?.info)
+    total = number(s.data.total)
+    meta = meta.data
+  } else {
+    check(d, source)
+    songs = rows(d.musiclist)
+    meta = d
+    total = number(d.total ?? d.num)
+  }
+  const tracks: Track[] = []
+  const seen = new Set<string>()
+  for (const row of songs) {
+    const id = stable(source === 'kw' ? row.id : stable(row.audio_id) || row.hash)
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    const filename = decode(row.filename)
+    const sep = filename.indexOf(' - ')
+    const name =
+      (source === 'kw'
+        ? decode(row.name).trim()
+        : decode(row.songname).trim() ||
+          (sep >= 0 ? filename.slice(sep + 3).trim() : filename.trim())) || '未知歌曲'
+    const singer =
+      source === 'kw'
+        ? decode(row.artist)
+        : (Array.isArray(row.authors)
+            ? row.authors
+                .map((a: any) => decode(a.author_name).trim())
+                .filter(Boolean)
+                .join('、')
+            : '') || (sep >= 0 ? filename.slice(0, sep).trim() : '')
+    const duration =
+      number(source === 'kw' ? (row.song_duration ?? row.duration) : row.duration) ?? 0
+    const album = decode(row.album ?? row.album_name ?? row.remark)
+    const types =
+      source === 'kg'
+        ? ['128k', '320k', 'flac', 'flac24bit']
+            .map((type, i) => ({ type, hash: row[['hash', '320hash', 'sqhash', 'hash_high'][i]] }))
+            .filter((t) => t.hash)
+        : kuwoTypes(row)
+    tracks.push({
+      id: `${source}:${id}`,
+      source,
+      sourceId: id,
+      name,
+      singer,
+      album,
+      duration,
+      sourceData: {
+        name,
+        singer,
+        source,
+        songmid: source === 'kw' ? id : row.audio_id,
+        albumId: row.albumid ?? row.album_id,
+        albumName: album,
+        interval: `${Math.floor(duration / 60)}:${String(Math.floor(duration % 60)).padStart(2, '0')}`,
+        hash: row.hash,
+        albumAudioId: row.album_audio_id,
+        types,
+        _types: Object.fromEntries(types.map(({ type, ...data }) => [type, data])),
+        raw: row,
+      },
+    })
+  }
+  return {
+    id: '',
+    name: decode(meta.title ?? meta.name ?? meta.specialname ?? meta.rankname) || '歌曲列表',
+    description: description(
+      typeof meta.info === 'string' ? meta.info : typeof meta.intro === 'string' ? meta.intro : '',
+    ),
+    author: decode(meta.uname ?? meta.nickname),
+    artwork: safeArtwork(meta.pic ?? meta.imgurl ?? meta.img),
+    tracks,
+    page,
+    limit: 30,
+    total,
+    hasMore: page < 1000 && songs.length >= 30 && (total === undefined || page * 30 < total),
+  }
+}
+export async function discoveryRequest(
+  source: DiscoverySource,
+  operation: DiscoveryOperation,
+  id: string,
+  sort: DiscoverySort,
+  page: number,
+  signal: AbortSignal,
+): Promise<unknown> {
+  const requestId = crypto.randomUUID()
+  const cancel = () => {
+    void invoke('cancel_request', { requestId }).catch(() => {})
+  }
+  if (signal.aborted) throw new DOMException('已取消', 'AbortError')
+  signal.addEventListener('abort', cancel, { once: true })
+  try {
+    const result = await invoke('discovery_request', {
+      requestId,
+      source,
+      operation,
+      id,
+      sort,
+      page,
+    })
+    if (signal.aborted) throw new DOMException('已取消', 'AbortError')
+    return result
+  } finally {
+    signal.removeEventListener('abort', cancel)
+  }
+}
+export const getPlaylists = async (
+  source: DiscoverySource,
+  sort: DiscoverySort,
+  page: number,
+  signal: AbortSignal,
+) =>
+  normalizeItems(
+    source,
+    'playlists',
+    await discoveryRequest(source, 'playlists', '', sort, page, signal),
+    page,
+  )
+export const getBoards = async (source: DiscoverySource, signal: AbortSignal) =>
+  normalizeItems(
+    source,
+    'boards',
+    await discoveryRequest(source, 'boards', '', 'recommend', 1, signal),
+    1,
+  )
+export const getPlaylist = async (
+  source: DiscoverySource,
+  id: string,
+  page: number,
+  signal: AbortSignal,
+) =>
+  normalizeTracks(
+    source,
+    'playlist',
+    await discoveryRequest(source, 'playlist', id, 'recommend', page, signal),
+    page,
+  )
+export const getBoard = async (
+  source: DiscoverySource,
+  id: string,
+  page: number,
+  signal: AbortSignal,
+) =>
+  normalizeTracks(
+    source,
+    'board',
+    await discoveryRequest(source, 'board', id, 'recommend', page, signal),
+    page,
+  )

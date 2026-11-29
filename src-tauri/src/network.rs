@@ -141,6 +141,12 @@ pub async fn open_response(
             || (builtin_search
                 && [
                     "search.kuwo.cn",
+                    "wapi.kuwo.cn",
+                    "nplserver.kuwo.cn",
+                    "qukudata.kuwo.cn",
+                    "kbangserver.kuwo.cn",
+                    "www2.kugou.kugou.com",
+                    "mobilecdnbj.kugou.com",
                     "songsearch.kugou.com",
                     "raw.githubusercontent.com",
                 ]
@@ -454,4 +460,27 @@ mod response_tests {
         assert_eq!(json["body"], "");
         assert_eq!(json["rawBase64"], "");
     }
+}
+
+/// Built-in provider URLs only; never accepts a script-supplied URL.
+pub(crate) async fn fetch_builtin_json(url: &str) -> Result<serde_json::Value> {
+    let response = fetch_with_policy(
+        HttpRequest {
+            url: url.into(),
+            method: "GET".into(),
+            headers: HashMap::new(),
+            body: None,
+        },
+        true,
+        &HashSet::new(),
+    )
+    .await?;
+    if !(200..300).contains(&response.status_code) {
+        return Err(AppError::new(
+            "HTTP",
+            format!("平台返回 HTTP {}", response.status_code),
+        ));
+    }
+    serde_json::from_str(&response.body)
+        .map_err(|_| AppError::new("PROVIDER", "平台返回格式已变化或请求被限制"))
 }

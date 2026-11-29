@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod discovery;
 mod error;
 mod media;
 mod media_proxy;
@@ -58,6 +59,7 @@ pub fn run() {
             commands::http_request,
             commands::cancel_request,
             commands::search_music,
+            commands::discovery_request,
             commands::approve_source_host,
             commands::clear_source_hosts,
             commands::register_remote_media,

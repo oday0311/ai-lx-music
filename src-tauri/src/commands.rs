@@ -305,13 +305,21 @@ pub fn cancel_request(
     request_id: String,
 ) -> Result<()> {
     main_only(&window)?;
+    cancel_registered(&requests, &request_id)
+}
+
+fn cancel_registered(requests: &Requests, request_id: &str) -> Result<()> {
     if let Some(tx) = requests
         .0
         .lock()
         .map_err(|e| AppError::new("LOCK", e))?
-        .remove(&request_id)
+        .get_mut(request_id)
     {
-        let _ = tx.send(());
+        // Keep the ID reserved until the original command cleans up its slot.
+        // Removing it here would let that cleanup delete a newer request's sender.
+        let (placeholder, _) = tokio::sync::oneshot::channel();
+        let original = std::mem::replace(tx, placeholder);
+        let _ = original.send(());
     }
     Ok(())
 }
@@ -337,6 +345,39 @@ pub async fn search_music(
         map.insert(request_id.clone(), tx);
     }
     let result = tokio::select! {value=crate::network::search(&source,&query,page)=>value,_=rx=>Err(AppError::new("CANCELLED","请求已取消")),_=tokio::time::sleep(std::time::Duration::from_secs(20))=>Err(AppError::new("TIMEOUT","请求超时"))};
+    requests
+        .0
+        .lock()
+        .map_err(|e| AppError::new("LOCK", e))?
+        .remove(&request_id);
+    result
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn discovery_request(
+    window: WebviewWindow,
+    requests: State<'_, Requests>,
+    request_id: String,
+    source: String,
+    operation: String,
+    id: String,
+    sort: String,
+    page: u32,
+) -> Result<serde_json::Value> {
+    main_only(&window)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut map = requests.0.lock().map_err(|e| AppError::new("LOCK", e))?;
+        if map.len() >= 32 || request_id.len() > 100 {
+            return Err(AppError::new("LIMIT", "并发请求过多"));
+        }
+        if map.contains_key(&request_id) {
+            return Err(AppError::new("REQUEST_ID", "重复请求编号"));
+        }
+        map.insert(request_id.clone(), tx);
+    }
+    let result = tokio::select! {value=crate::discovery::request(&source,&operation,&id,&sort,page)=>value,_=rx=>Err(AppError::new("CANCELLED","请求已取消")),_=tokio::time::sleep(std::time::Duration::from_secs(20))=>Err(AppError::new("TIMEOUT","请求超时"))};
     requests
         .0
         .lock()
@@ -382,4 +423,36 @@ pub async fn download_source_script(
     )
     .await
     .map_err(|_| AppError::new("TIMEOUT", "下载音源脚本超时"))?
+}
+
+#[cfg(test)]
+mod cancellation_tests {
+    use super::*;
+    #[test]
+    fn cancellation_reserves_id_until_cleanup_and_is_repeatable() {
+        let requests = Requests(Mutex::new(std::collections::HashMap::new()));
+        let (tx, mut rx) = tokio::sync::oneshot::channel();
+        requests.0.lock().unwrap().insert("shared-id".into(), tx);
+        cancel_registered(&requests, "shared-id").unwrap();
+        assert_eq!(rx.try_recv(), Ok(()));
+        assert!(
+            requests.0.lock().unwrap().contains_key("shared-id"),
+            "cancelled ID must remain occupied until its command exits"
+        );
+        cancel_registered(&requests, "shared-id").unwrap();
+        assert!(requests.0.lock().unwrap().contains_key("shared-id"));
+        requests.0.lock().unwrap().remove("shared-id");
+        let (tx, mut next_rx) = tokio::sync::oneshot::channel();
+        assert!(requests
+            .0
+            .lock()
+            .unwrap()
+            .insert("shared-id".into(), tx)
+            .is_none());
+        assert_eq!(
+            next_rx.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+        );
+        cancel_registered(&requests, "unknown").unwrap();
+    }
 }
