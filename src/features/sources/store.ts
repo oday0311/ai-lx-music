@@ -63,6 +63,13 @@ setOnlineResolver(async (track) => {
     if (e && typeof e === 'object' && 'code' in e && e.code === 'FAKE_IP_HOST' && 'message' in e)
       sourceRuntime.onHostApproval(String(e.message))
     if (!sourceRuntime.manifest) sources.active = false
+    const message = errorMessage(e)
+    if (sources.pendingHosts.length)
+      throw new Error(`${message}；音源还有域名等待授权，请前往设置确认并重新激活后重试。`)
+    if (message.includes('没有可用候选') || message.includes('冷却中'))
+      throw new Error(
+        `音源接口暂不可用或处于冷却中，请稍后重试，或前往设置重新激活/更换音源。原始错误：${message}`,
+      )
     throw e
   }
 })
