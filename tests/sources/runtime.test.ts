@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest'
+import { reactive } from 'vue'
 vi.mock('../../src/features/sources/source.worker?worker&url', () => ({ default: '/worker.js' }))
 vi.mock('@tauri-apps/api/core', () => ({
   convertFileSrc: () => 'source-sandbox://localhost/index.html',
@@ -208,4 +209,104 @@ it('canceled metadata keeps bounded worker occupancy until real responses, leavi
   receive({ kind: 'response', id: freshId, value: { lyric: 'fresh' } })
   await expect(fresh).resolves.toMatchObject({ lyric: 'fresh' })
   receive({ kind: 'response', id: pictureId, value: 'https://image.example/pic' })
+})
+
+async function cloningRuntime() {
+  const runtime = new SourceRuntime()
+  runtimes.push(runtime)
+  const { init, frame, start, post } = await boot(runtime)
+  const delivered: any[] = []
+  // jsdom's postMessage does not enforce the browser's structured-clone boundary.
+  post.mockImplementation((value: unknown) => {
+    delivered.push(structuredClone(value))
+  })
+  const receive = (message: unknown) =>
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { token: start.token, message },
+      }),
+    )
+  receive({
+    kind: 'inited',
+    data: {
+      sources: {
+        kw: {
+          type: 'music',
+          actions: ['musicUrl', 'lyric', 'pic'],
+          qualitys: ['128k'],
+        },
+      },
+    },
+  })
+  await init
+  return { runtime, frame, delivered, receive }
+}
+const transportTrack = {
+  id: 'kw:1',
+  source: 'kw' as const,
+  sourceId: '1',
+  name: 'Track',
+  singer: 'Artist',
+  album: 'Album',
+  duration: 20,
+  sourceData: { songmid: '1', raw: { id: '1', flags: [1, 2] }, types: [{ type: '128k' }] },
+}
+it.each(['musicUrl', 'lyric', 'pic'] as const)(
+  'sends deeply reactive musicInfo through real structured clone: %s',
+  async (action) => {
+    const { runtime, delivered, receive } = await cloningRuntime()
+    const queue = reactive([transportTrack])
+    const track = { ...queue[0] }
+    const pending =
+      action === 'musicUrl'
+        ? runtime.resolve(track, '128k')
+        : action === 'lyric'
+          ? runtime.getLyrics(track)
+          : runtime.getPicture(track)
+    const outcome = pending.then(
+      (value) => ({ value }),
+      (error) => ({ error }),
+    )
+    const request = delivered.at(-1)?.message
+    if (request)
+      receive({
+        kind: 'response',
+        id: request.id,
+        value: action === 'lyric' ? { lyric: '[00:01]Line' } : 'https://example.com/resource',
+      })
+    const result = await outcome
+    expect(result).not.toHaveProperty('error')
+    expect(request.data.action).toBe(action)
+    expect(request.data.info.musicInfo).toEqual(transportTrack.sourceData)
+    // The transport owns its snapshot; a later reactive edit cannot change it.
+    queue[0].sourceData.raw.flags.push(3)
+    expect(request.data.info.musicInfo.raw.flags).toEqual([1, 2])
+    queue[0].sourceData.raw.flags.pop()
+  },
+)
+it('a failed audio send leaves no delayed timeout that stops the source', async () => {
+  const { runtime, frame } = await cloningRuntime()
+  vi.useFakeTimers()
+  await expect(
+    runtime.resolve({ ...transportTrack, sourceData: { unsupported: () => {} } }, '128k'),
+  ).rejects.toMatchObject({ name: 'DataCloneError' })
+  await vi.advanceTimersByTimeAsync(20001)
+  expect(runtime.manifest).not.toBeNull()
+  expect(frame.isConnected).toBe(true)
+})
+it('failed metadata sends release slots immediately for a later valid request', async () => {
+  const { runtime, delivered, receive } = await cloningRuntime()
+  const bad = { ...transportTrack, sourceData: { unsupported: () => {} } }
+  for (let i = 0; i < 2; i++)
+    await expect(runtime.getLyrics(bad)).rejects.toMatchObject({ name: 'DataCloneError' })
+  const outcome = runtime.getLyrics(transportTrack).then(
+    (value) => ({ value }),
+    (error) => ({ error }),
+  )
+  const request = delivered.at(-1)?.message
+  if (request) receive({ kind: 'response', id: request.id, value: { lyric: '[00:01]Recovered' } })
+  const result = await outcome
+  expect(result).not.toHaveProperty('error')
+  expect(result).toHaveProperty('value.lyric', '[00:01]Recovered')
 })

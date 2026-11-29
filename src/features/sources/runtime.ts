@@ -1,4 +1,5 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core'
+import { toRaw } from 'vue'
 import workerUrl from './source.worker?worker&url'
 import {
   validateManifest,
@@ -9,6 +10,28 @@ import {
   type SourceManifest,
 } from './protocol'
 import { type Track, type Quality, errorMessage } from '../../domain/music'
+// Source DTOs may come from reactive queues, including proxies nested below a shallow copy.
+// Preserve the DTO shape and let postMessage reject unsupported values instead of silently
+// dropping them (as JSON serialization would). Shared references and cycles remain intact.
+function messageSnapshot(value: unknown, copies = new WeakMap<object, unknown>()): unknown {
+  if (value === null || typeof value !== 'object') return value
+  const raw = toRaw(value)
+  const array = Array.isArray(raw)
+  const prototype = Object.getPrototypeOf(raw)
+  if (!array && prototype !== Object.prototype && prototype !== null) return raw
+  if (copies.has(raw)) return copies.get(raw)
+  const result = array ? new Array(raw.length) : Object.create(null)
+  copies.set(raw, result)
+  for (const key of Object.keys(raw)) {
+    Object.defineProperty(result, key, {
+      value: messageSnapshot((raw as Record<string, unknown>)[key], copies),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+  }
+  return result
+}
 interface Pending {
   resolve: (value: unknown) => void
   reject: (error: Error) => void
@@ -69,7 +92,7 @@ export class SourceRuntime {
     return initialized
   }
   private send(message: unknown) {
-    this.frame?.contentWindow?.postMessage({ token: this.token, message }, '*')
+    this.frame?.contentWindow?.postMessage(messageSnapshot({ token: this.token, message }), '*')
   }
   private async receive(message: any, script: string, info: Record<string, string>) {
     if (message.kind === 'boot') {
@@ -172,23 +195,30 @@ export class SourceRuntime {
         reject,
         timer: setTimeout(() => this.stop('音源请求超时，请重新激活'), 20000),
       })
-      this.send({
-        kind: 'request',
-        id,
-        data: {
-          source: track.source,
-          action: 'musicUrl',
-          info: {
-            type: quality,
-            musicInfo: track.sourceData ?? {
-              name: track.name,
-              singer: track.singer,
-              songmid: track.sourceId,
-              source: track.source,
+      try {
+        this.send({
+          kind: 'request',
+          id,
+          data: {
+            source: track.source,
+            action: 'musicUrl',
+            info: {
+              type: quality,
+              musicInfo: track.sourceData ?? {
+                name: track.name,
+                singer: track.singer,
+                songmid: track.sourceId,
+                source: track.source,
+              },
             },
           },
-        },
-      })
+        })
+      } catch (error) {
+        const pending = this.pending.get(id)
+        if (pending) clearTimeout(pending.timer)
+        this.pending.delete(id)
+        reject(error)
+      }
     })
     return validateAudioUrl(result)
   }
@@ -233,22 +263,28 @@ export class SourceRuntime {
         timer: setTimeout(() => finish(new Error('元数据请求超时')), 20000),
       })
       signal?.addEventListener('abort', abort, { once: true })
-      this.send({
-        kind: 'request',
-        id,
-        data: {
-          source: track.source,
-          action,
-          info: {
-            musicInfo: track.sourceData ?? {
-              name: track.name,
-              singer: track.singer,
-              songmid: track.sourceId,
-              source: track.source,
+      try {
+        this.send({
+          kind: 'request',
+          id,
+          data: {
+            source: track.source,
+            action,
+            info: {
+              musicInfo: track.sourceData ?? {
+                name: track.name,
+                singer: track.singer,
+                songmid: track.sourceId,
+                source: track.source,
+              },
             },
           },
-        },
-      })
+        })
+      } catch (error) {
+        // No worker action started, so this slot must not wait for a response.
+        this.metadataInFlight.delete(id)
+        finish(error instanceof Error ? error : new Error(errorMessage(error)))
+      }
     })
   }
   private stop(reason: string) {
