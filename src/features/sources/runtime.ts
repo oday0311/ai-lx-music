@@ -2,6 +2,7 @@ import { invoke, convertFileSrc } from '@tauri-apps/api/core'
 import workerUrl from './source.worker?worker&url'
 import {
   validateManifest,
+  validateLyrics,
   validateAudioUrl,
   scriptInfo,
   assertSourceMessage,
@@ -18,9 +19,11 @@ export class SourceRuntime {
   private token = ''
   private pending = new Map<string, Pending>()
   private requests = new Set<string>()
+  private metadataInFlight = new Set<string>()
   private init: Pending | null = null
   private listener: ((event: MessageEvent) => void) | null = null
   onHostApproval: (host: string) => void = () => {}
+  onStopped: () => void = () => {}
   manifest: SourceManifest | null = null
   async load(script: string): Promise<SourceManifest> {
     this.dispose()
@@ -93,6 +96,7 @@ export class SourceRuntime {
       return
     }
     if (message.kind === 'response') {
+      this.metadataInFlight.delete(message.id)
       const pending = this.pending.get(message.id)
       if (pending) {
         clearTimeout(pending.timer)
@@ -188,6 +192,65 @@ export class SourceRuntime {
     })
     return validateAudioUrl(result)
   }
+  async getLyrics(track: Track, signal?: AbortSignal) {
+    return validateLyrics(await this.metadataRequest(track, 'lyric', signal))
+  }
+  async getPicture(track: Track, signal?: AbortSignal) {
+    return validateAudioUrl(await this.metadataRequest(track, 'pic', signal))
+  }
+  private metadataRequest(
+    track: Track,
+    action: 'lyric' | 'pic',
+    signal?: AbortSignal,
+  ): Promise<unknown> {
+    if (!this.manifest?.sources[track.source]?.actions.includes(action))
+      return Promise.reject(new Error('音源未声明此元数据能力'))
+    if (signal?.aborted) return Promise.reject(new Error('请求已取消'))
+    if (this.metadataInFlight.size >= 2)
+      return Promise.reject(new Error('音源元数据繁忙，请稍后重试'))
+    const id = crypto.randomUUID()
+    this.metadataInFlight.add(id)
+    return new Promise((resolve, reject) => {
+      const finish = (error?: Error, value?: unknown) => {
+        const pending = this.pending.get(id)
+        if (!pending) return
+        clearTimeout(pending.timer)
+        this.pending.delete(id)
+        signal?.removeEventListener('abort', abort)
+        if (error) reject(error)
+        else resolve(value)
+      }
+      const abort = () => finish(new Error('请求已取消'))
+      this.pending.set(id, {
+        resolve: (value) => {
+          signal?.removeEventListener('abort', abort)
+          resolve(value)
+        },
+        reject: (error) => {
+          signal?.removeEventListener('abort', abort)
+          reject(error)
+        },
+        timer: setTimeout(() => finish(new Error('元数据请求超时')), 20000),
+      })
+      signal?.addEventListener('abort', abort, { once: true })
+      this.send({
+        kind: 'request',
+        id,
+        data: {
+          source: track.source,
+          action,
+          info: {
+            musicInfo: track.sourceData ?? {
+              name: track.name,
+              singer: track.singer,
+              songmid: track.sourceId,
+              source: track.source,
+            },
+          },
+        },
+      })
+    })
+  }
   private stop(reason: string) {
     const error = new Error(reason)
     if (this.init) {
@@ -200,6 +263,7 @@ export class SourceRuntime {
       p.reject(error)
     }
     this.pending.clear()
+    this.metadataInFlight.clear()
     for (const requestId of this.requests)
       void invoke('cancel_request', { requestId }).catch(() => {})
     this.requests.clear()
@@ -209,6 +273,7 @@ export class SourceRuntime {
     this.frame = null
     this.manifest = null
     this.token = ''
+    this.onStopped()
   }
   dispose() {
     this.stop('音源已停用或重新载入')

@@ -24,9 +24,9 @@ npm run tauri build
 - 自定义源的基础协议、独立沙箱和手动激活；兼容范围有限。
 - 设置中可直接从 pdone/lx-music-source 获取最新脚本，核对 URL 与 SHA-256 后导入。
 - 远程音频通过 Rust 流式代理，支持 Range 并校验上游目标。
-- 深浅主题、进度/音量/队列控制及本地 LRC 歌词。
+- 深浅主题、进度/音量/队列控制；本地 LRC、酷我/酷狗在线歌词与封面，支持独立加载和重试。
 
-下载、榜单、在线歌单、同步和桌面集成尚未完成，详见 [迁移清单](docs/MIGRATION.md)。外部真实音源兼容与在线播放尚未联调验证，详见 [兼容范围](docs/SOURCE-COMPATIBILITY.md)。
+酷我、酷狗在线歌单和排行榜已接入；下载、同步和桌面集成尚未完成，详见 [迁移清单](docs/MIGRATION.md)。外部真实音源兼容与在线播放尚未联调验证，详见 [兼容范围](docs/SOURCE-COMPATIBILITY.md)。
 
 本项目固定 Rust 1.92.0。若终端优先使用 Homebrew 的旧 cargo，请将 rustup 放到 PATH 前面：
 

@@ -140,6 +140,16 @@ pub async fn open_response(
         let trusted = approved_hosts.contains(host)
             || (builtin_search
                 && [
+                    "mlyric.kuwo.cn",
+                    "artistpicserver.kuwo.cn",
+                    "lyrics.kugou.com",
+                    "img1.kwcdn.kuwo.cn",
+                    "img1.kuwo.cn",
+                    "img2.kuwo.cn",
+                    "img3.kuwo.cn",
+                    "img4.kuwo.cn",
+                    "kwimg1.kuwo.cn",
+                    "imge.kugou.com",
                     "search.kuwo.cn",
                     "wapi.kuwo.cn",
                     "nplserver.kuwo.cn",
@@ -483,4 +493,45 @@ pub(crate) async fn fetch_builtin_json(url: &str) -> Result<serde_json::Value> {
     }
     serde_json::from_str(&response.body)
         .map_err(|_| AppError::new("PROVIDER", "平台返回格式已变化或请求被限制"))
+}
+
+/// Bounded binary reader sharing the DNS pinning and redirect policy.
+pub(crate) async fn fetch_bounded(
+    url: &str,
+    builtin: bool,
+    hosts: &HashSet<String>,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    let mut response = open_response(
+        HttpRequest {
+            url: url.into(),
+            method: "GET".into(),
+            headers: HashMap::new(),
+            body: None,
+        },
+        builtin,
+        hosts,
+    )
+    .await?;
+    if !response.status().is_success() {
+        return Err(AppError::new(
+            "HTTP",
+            format!("平台返回 HTTP {}", response.status().as_u16()),
+        ));
+    }
+    if response.content_length().is_some_and(|n| n > limit as u64) {
+        return Err(AppError::new("SIZE", "元数据响应过大"));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| AppError::new("NETWORK", e))?
+    {
+        if bytes.len() + chunk.len() > limit {
+            return Err(AppError::new("SIZE", "元数据响应过大"));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
 }

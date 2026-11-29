@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { library, mutateLibrary } from '../library/store'
-import { player } from '../player/store'
+import { setLocalLyrics } from '../player/store'
 import { importLyric, importScript, downloadSourceScript } from '../../platform/desktop'
 import { errorMessage } from '../../domain/music'
 import {
@@ -80,7 +80,7 @@ async function theme() {
 async function lyric() {
   try {
     const text = await importLyric()
-    if (text) player.lyric = text
+    if (text !== null) setLocalLyrics(text)
   } catch (e) {
     error.value = errorMessage(e)
   }

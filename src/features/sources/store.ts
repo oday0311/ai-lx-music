@@ -3,7 +3,8 @@ import { reactive } from 'vue'
 import { sourceRuntime } from './runtime'
 import { scriptInfo, type SourceManifest } from './protocol'
 import { loadScript, saveScript, native, registerRemoteMedia } from '../../platform/desktop'
-import { setOnlineResolver, invalidateSourcePlayback } from '../player/store'
+import { setOnlineResolver, invalidateSourcePlayback, setMetadataResolvers } from '../player/store'
+import { metadataResolvers } from '../metadata/resolvers'
 import { errorMessage, type Quality } from '../../domain/music'
 export const sources = reactive({
   script: '',
@@ -66,6 +67,10 @@ setOnlineResolver(async (track) => {
   }
 })
 
+sourceRuntime.onStopped = () => {
+  sources.active = false
+  sources.manifest = null
+}
 sourceRuntime.onHostApproval = (host) => {
   if (!sources.pendingHosts.includes(host)) sources.pendingHosts.push(host)
 }
@@ -78,3 +83,11 @@ export async function approveHost(host: string) {
     sources.error = errorMessage(e)
   }
 }
+
+setMetadataResolvers(
+  metadataResolvers({
+    runtime: sourceRuntime,
+    active: () => sources.active,
+    onHostApproval: (host) => sourceRuntime.onHostApproval(host),
+  }),
+)

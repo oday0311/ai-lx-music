@@ -164,3 +164,84 @@ it('a late resume rejection cannot set an error on a newer track', async () => {
   expect(store.player.playing).toBe(true)
   expect(store.player.error).toBe('')
 })
+it('metadata never blocks playback and local lyrics defeat late online results', async () => {
+  const store = await import('../../src/features/player/store')
+  store.initPlayer()
+  store.setOnlineResolver(async () => 'https://music.example/audio')
+  let finish!: (value: any) => void
+  let signal!: AbortSignal
+  store.setMetadataResolvers({
+    lyrics: (_track, input) => {
+      signal = input
+      return new Promise((r) => {
+        finish = r
+      })
+    },
+    artwork: async () => {
+      throw new Error('image failed')
+    },
+  })
+  store.playTracks([{ ...local, source: 'kw' }])
+  await vi.waitFor(() => expect(audio.src).toBe('https://music.example/audio'))
+  store.setLocalLyrics('[00:01]local')
+  expect(signal.aborted).toBe(true)
+  finish({ lyric: '[00:01]online', tlyric: '', rlyric: '' })
+  await vi.waitFor(() => expect(store.player.artworkError).toBe('image failed'))
+  expect(store.player.lyric).toBe('[00:01]local')
+  expect(store.player.error).toBe('')
+})
+it('new selection cancels old metadata and independent retry leaves audio intact', async () => {
+  const store = await import('../../src/features/player/store')
+  store.initPlayer()
+  store.setOnlineResolver(async () => 'https://music.example/audio')
+  let finish!: (value: any) => void
+  let firstSignal!: AbortSignal
+  let calls = 0
+  store.setMetadataResolvers({
+    lyrics: async (_track, signal) => {
+      if (++calls === 1) {
+        firstSignal = signal
+        return new Promise((r) => {
+          finish = r
+        })
+      }
+      return { lyric: 'current', tlyric: 'translation', rlyric: '' }
+    },
+    artwork: vi
+      .fn()
+      .mockRejectedValueOnce(new Error('image failed'))
+      .mockResolvedValue('data:image/png;base64,AA=='),
+  })
+  store.playTracks([
+    { ...local, source: 'kw' },
+    { ...local, source: 'kw', id: 'kw:2' },
+  ])
+  await vi.waitFor(() => expect(store.player.artworkError).toBe('image failed'))
+  await store.playIndex(1)
+  finish({ lyric: 'stale', tlyric: '', rlyric: '' })
+  expect(firstSignal.aborted).toBe(true)
+  await vi.waitFor(() => expect(store.player.lyric).toBe('current'))
+  const playCount = audio.play.mock.calls.length
+  await store.retryArtwork()
+  expect(audio.play).toHaveBeenCalledTimes(playCount)
+  expect(store.player.artwork).toContain('data:image/png')
+  expect(store.player.error).toBe('')
+})
+it('manual lyrics survive replay of the same source track but clear on a different track', async () => {
+  const store = await import('../../src/features/player/store')
+  store.initPlayer()
+  store.setOnlineResolver(async () => 'https://music.example/audio')
+  const lyrics = vi.fn(async () => ({ lyric: 'online', tlyric: '', rlyric: '' }))
+  store.setMetadataResolvers({ lyrics, artwork: async () => null })
+  store.playTracks([
+    { ...local, source: 'kw' },
+    { ...local, source: 'kw', sourceId: '2' },
+  ])
+  await vi.waitFor(() => expect(store.player.lyric).toBe('online'))
+  store.setLocalLyrics('manual')
+  await store.playIndex(0)
+  expect(store.player.lyric).toBe('manual')
+  expect(lyrics).toHaveBeenCalledTimes(1)
+  await store.playIndex(1)
+  await vi.waitFor(() => expect(store.player.lyric).toBe('online'))
+})

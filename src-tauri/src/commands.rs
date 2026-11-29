@@ -456,3 +456,66 @@ mod cancellation_tests {
         cancel_registered(&requests, "unknown").unwrap();
     }
 }
+
+#[tauri::command]
+pub async fn fetch_track_lyrics(
+    window: WebviewWindow,
+    requests: State<'_, Requests>,
+    request_id: String,
+    track: Track,
+) -> Result<crate::metadata::LyricPayload> {
+    main_only(&window)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut map = requests.0.lock().map_err(|e| AppError::new("LOCK", e))?;
+        if map.len() >= 32 || request_id.is_empty() || request_id.len() > 100 {
+            return Err(AppError::new("LIMIT", "请求编号无效或并发过多"));
+        }
+        if map.contains_key(&request_id) {
+            return Err(AppError::new("REQUEST_ID", "重复请求编号"));
+        }
+        map.insert(request_id.clone(), tx);
+    }
+    let result = tokio::select! {value=crate::metadata::lyrics(&track)=>value,_=rx=>Err(AppError::new("CANCELLED","请求已取消")),_=tokio::time::sleep(std::time::Duration::from_secs(20))=>Err(AppError::new("TIMEOUT","请求超时"))};
+    requests
+        .0
+        .lock()
+        .map_err(|e| AppError::new("LOCK", e))?
+        .remove(&request_id);
+    result
+}
+
+#[tauri::command]
+pub async fn fetch_track_artwork(
+    window: WebviewWindow,
+    requests: State<'_, Requests>,
+    request_id: String,
+    track: Track,
+    hosts: State<'_, SourceHosts>,
+    url: Option<String>,
+) -> Result<Option<String>> {
+    main_only(&window)?;
+    let approved = hosts
+        .0
+        .lock()
+        .map_err(|e| AppError::new("LOCK", e))?
+        .clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    {
+        let mut map = requests.0.lock().map_err(|e| AppError::new("LOCK", e))?;
+        if map.len() >= 32 || request_id.is_empty() || request_id.len() > 100 {
+            return Err(AppError::new("LIMIT", "请求编号无效或并发过多"));
+        }
+        if map.contains_key(&request_id) {
+            return Err(AppError::new("REQUEST_ID", "重复请求编号"));
+        }
+        map.insert(request_id.clone(), tx);
+    }
+    let result = tokio::select! {value=crate::metadata::artwork(&track, url.as_deref(), &approved)=>value,_=rx=>Err(AppError::new("CANCELLED","请求已取消")),_=tokio::time::sleep(std::time::Duration::from_secs(20))=>Err(AppError::new("TIMEOUT","请求超时"))};
+    requests
+        .0
+        .lock()
+        .map_err(|e| AppError::new("LOCK", e))?
+        .remove(&request_id);
+    result
+}

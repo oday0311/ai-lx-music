@@ -88,3 +88,16 @@ export function assertSourceMessage(message: unknown): void {
   }
   visit(message, 0)
 }
+
+export function validateLyrics(input: unknown): import('../metadata/types').LyricPayload {
+  if (!input || typeof input !== 'object') throw new Error('音源没有返回有效歌词')
+  const value = input as Record<string, unknown>
+  const result = { lyric: '', tlyric: '', rlyric: '' }
+  for (const key of ['lyric', 'tlyric', 'rlyric'] as const) {
+    const entry = value[key] ?? ''
+    if (typeof entry !== 'string' || entry.length > (key === 'lyric' ? 51200 : 5120))
+      throw new Error('音源歌词格式或长度无效')
+    result[key] = entry
+  }
+  return result
+}

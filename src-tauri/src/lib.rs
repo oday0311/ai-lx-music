@@ -4,6 +4,7 @@ mod discovery;
 mod error;
 mod media;
 mod media_proxy;
+mod metadata;
 mod models;
 mod network;
 use tauri::Manager;
@@ -45,6 +46,8 @@ pub fn run() {
         .manage(commands::Requests(std::sync::Mutex::new(std::collections::HashMap::new())))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
+            commands::fetch_track_lyrics,
+            commands::fetch_track_artwork,
             commands::health,
             commands::load_library,
             commands::save_library,

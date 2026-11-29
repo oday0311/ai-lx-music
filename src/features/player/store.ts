@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import type { LyricPayload } from '../metadata/types'
 import { type Track, errorMessage } from '../../domain/music'
 import { resolveLocalUrl, revokeRemoteMedia } from '../../platform/desktop'
 import { createPlayer } from './engine'
@@ -14,6 +15,13 @@ export const player = reactive({
   error: '',
   mode: 'sequence' as PlayMode,
   lyric: '',
+  tlyric: '',
+  rlyric: '',
+  artwork: '',
+  lyricsLoading: false,
+  artworkLoading: false,
+  lyricsError: '',
+  artworkError: '',
 })
 let engine: ReturnType<typeof createPlayer> | null = null
 let generation = 0
@@ -22,6 +30,66 @@ let resolveOnline: (track: Track) => Promise<string> = async () => {
 }
 export function setOnlineResolver(resolve: typeof resolveOnline) {
   resolveOnline = resolve
+}
+type MetadataResolvers = {
+  lyrics: (track: Track, signal: AbortSignal) => Promise<LyricPayload | null>
+  artwork: (track: Track, signal: AbortSignal) => Promise<string | null>
+}
+let metadataResolvers: MetadataResolvers = { lyrics: async () => null, artwork: async () => null }
+let lyricsController: AbortController | null = null
+let artworkController: AbortController | null = null
+let localLyrics = false
+let metadataTrackKey = ''
+export function setMetadataResolvers(resolvers: MetadataResolvers) {
+  metadataResolvers = resolvers
+}
+function cancelMetadata() {
+  lyricsController?.abort()
+  artworkController?.abort()
+  player.lyricsLoading = false
+  player.artworkLoading = false
+}
+export async function retryLyrics() {
+  const track = currentTrack()
+  if (!track || localLyrics) return
+  lyricsController?.abort()
+  const controller = new AbortController()
+  lyricsController = controller
+  player.lyricsLoading = true
+  player.lyricsError = ''
+  try {
+    const result = await metadataResolvers.lyrics(track, controller.signal)
+    if (!controller.signal.aborted && result) Object.assign(player, result)
+  } catch (e) {
+    if (!controller.signal.aborted) player.lyricsError = errorMessage(e)
+  } finally {
+    if (!controller.signal.aborted) player.lyricsLoading = false
+  }
+}
+export async function retryArtwork() {
+  const track = currentTrack()
+  if (!track) return
+  artworkController?.abort()
+  const controller = new AbortController()
+  artworkController = controller
+  player.artworkLoading = true
+  player.artworkError = ''
+  try {
+    const result = await metadataResolvers.artwork(track, controller.signal)
+    if (!controller.signal.aborted) player.artwork = result ?? ''
+  } catch (e) {
+    if (!controller.signal.aborted) player.artworkError = errorMessage(e)
+  } finally {
+    if (!controller.signal.aborted) player.artworkLoading = false
+  }
+}
+export function setLocalLyrics(text: string) {
+  lyricsController?.abort()
+  localLyrics = true
+  player.lyric = text
+  player.tlyric = player.rlyric = ''
+  player.lyricsLoading = false
+  player.lyricsError = ''
 }
 export const currentTrack = () => player.queue[player.index]
 export function initPlayer() {
@@ -65,10 +133,20 @@ export async function playIndex(index: number) {
   player.duration = 0
   player.loading = true
   player.error = ''
-  player.lyric = player.queue[index].lyric ?? ''
+  cancelMetadata()
+  const trackKey = `${player.queue[index].source}:${player.queue[index].sourceId}`
+  const preserveLocalLyrics = localLyrics && metadataTrackKey === trackKey
+  metadataTrackKey = trackKey
+  localLyrics = preserveLocalLyrics
+  if (!preserveLocalLyrics) player.lyric = player.queue[index].lyric ?? ''
+  player.tlyric = player.rlyric = player.artwork = ''
+  player.lyricsError = player.artworkError = ''
   try {
     const track = player.queue[index]
-    const url = track.source === 'local' ? await resolveLocalUrl(track) : await resolveOnline(track)
+    const urlPromise = track.source === 'local' ? resolveLocalUrl(track) : resolveOnline(track)
+    void retryLyrics()
+    void retryArtwork()
+    const url = await urlPromise
     if (request !== generation) {
       void revokeRemoteMedia(url).catch(() => {})
       return
@@ -113,6 +191,7 @@ export function invalidateSourcePlayback() {
   const track = currentTrack()
   if (!track || track.source === 'local') return
   generation++
+  cancelMetadata()
   if (engine) {
     const url = engine.audio.src
     engine.reset()

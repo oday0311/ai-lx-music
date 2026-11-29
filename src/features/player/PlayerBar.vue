@@ -1,9 +1,34 @@
 <script setup lang="ts">
-import { computed } from 'vue'
-import { player, currentTrack, togglePlay, skip, seek, setVolume, formatTime } from './store'
+import { computed, ref, watch } from 'vue'
+import {
+  player,
+  currentTrack,
+  togglePlay,
+  skip,
+  seek,
+  setVolume,
+  formatTime,
+  retryArtwork,
+} from './store'
 import { mutateLibrary } from '../library/store'
 import Icon from '../../components/Icon.vue'
 const track = computed(currentTrack)
+const coverFailed = ref(false)
+const artwork = computed(() =>
+  /^data:image\/(?:png|jpeg|gif|webp);base64,[A-Za-z0-9+/]*={0,2}$/.test(player.artwork)
+    ? player.artwork
+    : '',
+)
+watch(
+  () => player.artwork,
+  () => {
+    coverFailed.value = false
+  },
+)
+function retryCover() {
+  coverFailed.value = false
+  void retryArtwork()
+}
 let timer: ReturnType<typeof setTimeout> | undefined
 function volume(event: Event) {
   const value = Number((event.target as HTMLInputElement).value)
@@ -21,12 +46,28 @@ const modes = { sequence: '顺序播放', 'repeat-one': '单曲循环', 'repeat-
   <footer class="player-bar">
     <div class="now-playing">
       <div class="now-cover" :class="{ spinning: player.playing }">
-        <Icon name="music" :size="24" />
+        <img
+          v-if="artwork && !coverFailed"
+          :src="artwork"
+          :alt="`${track?.name || '歌曲'}封面`"
+          @error="coverFailed = true"
+        />
+        <Icon v-else name="music" :size="24" />
       </div>
       <div>
         <strong>{{ track?.name || '每一天，都有好音乐' }}</strong><small>{{
           track?.singer || '选择一首歌曲，开启聆听'
         }}</small>
+        <small v-if="player.artworkLoading" role="status">封面加载中…</small>
+        <button
+          v-else-if="player.artworkError || coverFailed"
+          class="artwork-retry text-button"
+          aria-label="重试封面"
+          :title="player.artworkError || '封面无法显示'"
+          @click="retryCover"
+        >
+          封面加载失败 · 重试
+        </button>
       </div>
     </div>
     <div class="transport">
@@ -95,3 +136,20 @@ const modes = { sequence: '顺序播放', 'repeat-one': '单曲循环', 'repeat-
     </div>
   </footer>
 </template>
+
+<style scoped>
+.now-cover {
+  overflow: hidden;
+}
+.now-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.artwork-retry {
+  font-size: 10px;
+  padding: 0;
+  display: block;
+  color: var(--muted);
+}
+</style>
