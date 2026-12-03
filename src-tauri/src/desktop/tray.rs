@@ -1,6 +1,6 @@
 use super::{
     contracts::{DesktopAction, DesktopPlayerState},
-    dispatch, fail, restore_main, update, Change, Result,
+    dispatch, fail, quit, restore_main, update, Change, Result,
 };
 use tauri::{
     menu::{Menu, MenuItem},
@@ -24,10 +24,12 @@ impl Tray {
         let previous = item("desktop-previous", "上一首", false).map_err(fail)?;
         let next = item("desktop-next", "下一首", false).map_err(fail)?;
         let lyrics = item("desktop-lyrics-toggle", "显示桌面歌词", true).map_err(fail)?;
-        let quit = item("desktop-quit", "退出", true).map_err(fail)?;
+        let quit_item = item("desktop-quit", "退出", true).map_err(fail)?;
         let menu = Menu::with_items(
             app,
-            &[&title, &show, &toggle, &previous, &next, &lyrics, &quit],
+            &[
+                &title, &show, &toggle, &previous, &next, &lyrics, &quit_item,
+            ],
         )
         .map_err(fail)?;
         let icon = app
@@ -55,7 +57,7 @@ impl Tray {
                             let _ = update(&app, Change::ToggleLyrics);
                         });
                     }
-                    "desktop-quit" => app.exit(0),
+                    "desktop-quit" => quit(app.clone()),
                     _ => (),
                 }
             })

@@ -141,7 +141,8 @@ struct Desktop {
     owned: Mutex<Vec<&'static str>>,
     tray: Option<tray::Tray>,
     rendering: Mutex<()>,
-    startup_error: Option<String>,
+    resource_error: Option<String>,
+    read_warning: Mutex<Option<String>>,
     plugin_available: bool,
     move_sequence: AtomicU64,
 }
@@ -160,20 +161,29 @@ impl Desktop {
         self.status.lock().unwrap().clone()
     }
     fn refresh(&self) -> Result<()> {
+        let _rendering = self.rendering.lock().unwrap();
+        self.render(self.status().settings.lyrics_visible)
+    }
+    fn render(&self, visible: bool) -> Result<()> {
         if let Some(tray) = &self.tray {
-            let _rendering = self.rendering.lock().unwrap();
             let player = self.player.lock().unwrap().state.clone();
-            tray.refresh(&player, self.status().settings.lyrics_visible)
-                .map_err(fail)?;
+            tray.refresh(&player, visible).map_err(fail)?;
         }
         Ok(())
     }
     fn notify(&self, app: &AppHandle) {
         let _ = app.emit_to("main", "desktop-status", self.status());
     }
+    fn base_error(&self) -> Option<String> {
+        self.read_warning
+            .lock()
+            .unwrap()
+            .as_deref()
+            .map(|warning| join_error(self.resource_error.as_deref(), warning))
+            .or_else(|| self.resource_error.clone())
+    }
     fn report(&self, app: &AppHandle, message: &str) {
-        self.status.lock().unwrap().error =
-            Some(join_error(self.startup_error.as_deref(), message));
+        self.status.lock().unwrap().error = Some(join_error(self.base_error().as_deref(), message));
         self.notify(app);
     }
 }
@@ -207,7 +217,8 @@ fn update(app: &AppHandle, change: Change) -> Result<DesktopStatus> {
     let set_keys = patch.global_shortcuts.is_some();
     let mut after = before.settings.patched(patch);
     let old_keys = owned.len() == shortcuts::KEYS.len();
-    let mut was_visible = None;
+    let mut effective = before.settings.lyrics_visible;
+    let _rendering = d.rendering.lock().unwrap();
     let attempt = (|| -> Result<()> {
         if after.close_to_tray && d.tray.is_none() {
             return Err(fail("系统托盘不可用"));
@@ -218,25 +229,25 @@ fn update(app: &AppHandle, change: Change) -> Result<DesktopStatus> {
             }
             shortcuts::apply(app, &mut owned, after.global_shortcuts).map_err(fail)?;
         }
-        let visible = lyrics::visible(app).map_err(fail)?;
-        if visible != after.lyrics_visible {
-            was_visible = Some(visible);
-            if visible {
-                if let Some(w) = app.get_webview_window(lyrics::LABEL) {
+        if !after.lyrics_visible {
+            if let Some(w) = app.get_webview_window(lyrics::LABEL) {
+                if w.is_visible().map_err(fail)? {
                     let p = w.outer_position().map_err(fail)?;
                     after.lyrics_position = Some(Position { x: p.x, y: p.y });
                 }
             }
-            lyrics::set_visible(app, after.lyrics_visible, after.lyrics_position).map_err(fail)?;
         }
-        settings::save(&d.path, &after).map_err(fail)
+        commit_visibility(
+            &mut effective,
+            after.lyrics_visible,
+            || lyrics::visible(app).map_err(fail),
+            |visible| lyrics::set_visible(app, visible, after.lyrics_position).map_err(fail),
+            |visible| d.render(visible),
+            || settings::save(&d.path, &after).map_err(fail),
+        )
     })();
     if let Err(mut e) = attempt {
-        if let Some(show) = was_visible {
-            if let Err(r) = lyrics::set_visible(app, show, after.lyrics_position) {
-                e.message.push_str(&format!("；歌词恢复失败：{r}"));
-            }
-        }
+        d.status.lock().unwrap().settings.lyrics_visible = effective;
         if set_keys && old_keys != (owned.len() == shortcuts::KEYS.len()) {
             if let Err(r) = shortcuts::apply(app, &mut owned, old_keys) {
                 e.message.push_str(&format!("；快捷键恢复失败：{r}"));
@@ -246,6 +257,7 @@ fn update(app: &AppHandle, change: Change) -> Result<DesktopStatus> {
         d.report(app, &e.message);
         return Err(e);
     }
+    d.read_warning.lock().unwrap().take();
     {
         let mut s = d.status.lock().unwrap();
         s.settings = after;
@@ -253,11 +265,8 @@ fn update(app: &AppHandle, change: Change) -> Result<DesktopStatus> {
         s.error = if s.settings.global_shortcuts && !s.shortcuts_active {
             before.error
         } else {
-            d.startup_error.clone()
+            d.resource_error.clone()
         };
-    }
-    if let Err(e) = d.refresh() {
-        d.report(app, &e.message);
     }
     d.notify(app);
     Ok(d.status())
@@ -329,7 +338,8 @@ fn hide(app: &AppHandle) -> Result<()> {
 }
 
 pub fn setup(app: &AppHandle, path: PathBuf) {
-    let (mut settings, mut errors) = settings::load(&path);
+    let (mut settings, read_warning) = settings::load(&path);
+    let mut errors = None;
     let tray = tray::Tray::create(app)
         .map_err(|e| {
             errors = Some(join_error(
@@ -355,7 +365,10 @@ pub fn setup(app: &AppHandle, path: PathBuf) {
         settings,
         tray_available: tray.is_some(),
         shortcuts_active: false,
-        error: errors.clone(),
+        error: read_warning
+            .as_ref()
+            .map(|w| join_error(errors.as_deref(), w))
+            .or_else(|| errors.clone()),
     };
     app.manage(Desktop {
         path,
@@ -364,7 +377,8 @@ pub fn setup(app: &AppHandle, path: PathBuf) {
         owned: Default::default(),
         tray,
         rendering: Default::default(),
-        startup_error: errors,
+        resource_error: errors,
+        read_warning: Mutex::new(read_warning),
         plugin_available,
         move_sequence: AtomicU64::new(0),
     });
@@ -373,7 +387,7 @@ pub fn setup(app: &AppHandle, path: PathBuf) {
         let d = app.state::<Desktop>();
         let mut owned = d.owned.lock().unwrap();
         let status = d.status();
-        let mut errors = d.startup_error.clone();
+        let mut errors = d.base_error();
         if d.plugin_available && status.settings.global_shortcuts {
             if let Err(e) = shortcuts::apply(&app, &mut owned, true) {
                 errors = Some(join_error(errors.as_deref(), &e));
@@ -440,7 +454,8 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
             if status.tray_available && status.settings.close_to_tray && window.hide().is_ok() {
                 api.prevent_close();
             } else {
-                app.exit(0);
+                api.prevent_close();
+                quit(app.clone());
             }
         }
         (lyrics::LABEL, WindowEvent::CloseRequested { api, .. }) => {
@@ -463,10 +478,16 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
         _ => (),
     }
 }
+fn quit(app: AppHandle) {
+    tauri::async_runtime::spawn_blocking(move || {
+        persist_position(&app);
+        app.exit(0);
+    });
+}
 fn persist_position(app: &AppHandle) {
     let d = app.state::<Desktop>();
     let _transaction = d.owned.lock().unwrap();
-    let mut s = d.status().settings;
+    let s = d.status().settings;
     if !s.lyrics_visible {
         return;
     }
@@ -483,12 +504,128 @@ fn persist_position(app: &AppHandle) {
     if s.lyrics_position == Some(p) {
         return;
     }
-    s.lyrics_position = Some(p);
-    match settings::save(&d.path, &s) {
+    match settings::save_position(&d.path, p) {
         Ok(()) => {
-            d.status.lock().unwrap().settings = s;
+            d.status.lock().unwrap().settings.lyrics_position = Some(p);
             d.notify(app);
         }
         Err(e) => d.report(app, &e.to_string()),
+    }
+}
+
+fn commit_visibility(
+    effective: &mut bool,
+    desired: bool,
+    read: impl Fn() -> Result<bool>,
+    mut set: impl FnMut(bool) -> Result<()>,
+    mut refresh: impl FnMut(bool) -> Result<()>,
+    save: impl FnOnce() -> Result<()>,
+) -> Result<()> {
+    let old = read()?;
+    *effective = old;
+    let changed = old != desired;
+    let result = (|| {
+        if changed {
+            set(desired)?;
+        }
+        refresh(desired)?;
+        save()
+    })();
+    if let Err(mut error) = result {
+        if changed {
+            if let Err(recovery) = set(old) {
+                error
+                    .message
+                    .push_str(&format!("；歌词恢复失败：{}", recovery.message));
+                match read() {
+                    Ok(visible) => *effective = visible,
+                    Err(query) => error
+                        .message
+                        .push_str(&format!("；无法读取歌词状态：{}", query.message)),
+                }
+            }
+        }
+        if let Err(recovery) = refresh(*effective) {
+            error
+                .message
+                .push_str(&format!("；托盘恢复失败：{}", recovery.message));
+        }
+        return Err(error);
+    }
+    *effective = desired;
+    Ok(())
+}
+
+#[cfg(test)]
+mod transaction_tests {
+    use super::*;
+    use std::cell::Cell;
+    #[test]
+    fn menu_failure_after_show_preserves_disk_and_restores_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop-settings.json");
+        let mut new = DesktopSettings::default();
+        settings::save(&path, &new).unwrap();
+        new.lyrics_visible = true;
+        let shown = Cell::new(false);
+        let menu = Cell::new(false);
+        let mut reported = false;
+        let result = commit_visibility(
+            &mut reported,
+            true,
+            || Ok(shown.get()),
+            |v| {
+                shown.set(v);
+                Ok(())
+            },
+            |v| {
+                menu.set(v);
+                if v {
+                    assert!(shown.get());
+                    Err(fail("menu error"))
+                } else {
+                    Ok(())
+                }
+            },
+            || settings::save(&path, &new).map_err(fail),
+        );
+        assert!(result.is_err());
+        assert!(!settings::load(&path).0.lyrics_visible);
+        assert!(!reported && !shown.get() && !menu.get());
+    }
+    fn rollback_failure(old: bool) {
+        let shown = Cell::new(old);
+        let menu = Cell::new(old);
+        let mut reported = old;
+        let result = commit_visibility(
+            &mut reported,
+            !old,
+            || Ok(shown.get()),
+            |v| {
+                if v == old {
+                    return Err(fail("rollback error"));
+                }
+                shown.set(v);
+                Ok(())
+            },
+            |v| {
+                menu.set(v);
+                Ok(())
+            },
+            || Err(fail("disk error")),
+        );
+        let message = result.unwrap_err().message;
+        assert_eq!(reported, shown.get());
+        assert_eq!(menu.get(), shown.get());
+        assert_eq!(reported, !old);
+        assert!(message.contains("disk error") && message.contains("rollback error"));
+    }
+    #[test]
+    fn failed_reshow_reports_hidden_window() {
+        rollback_failure(true);
+    }
+    #[test]
+    fn failed_rehide_reports_visible_window() {
+        rollback_failure(false);
     }
 }

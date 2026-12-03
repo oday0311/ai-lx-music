@@ -87,3 +87,36 @@ pub fn place(saved: Option<Position>, areas: &[Area], size: (u32, u32)) -> Optio
     }
     best.map(|(_, p)| p)
 }
+
+pub fn save_position(path: &Path, position: Position) -> io::Result<()> {
+    let mut disk: DesktopSettings =
+        serde_json::from_reader(fs::File::open(path)?).map_err(io::Error::other)?;
+    disk.lyrics_position = Some(position);
+    save(path, &disk)
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+    #[test]
+    fn moving_after_failed_rollback_only_changes_persisted_position() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("desktop-settings.json");
+        let position = Position { x: 12, y: 450 };
+        save(
+            &path,
+            &DesktopSettings {
+                global_shortcuts: true,
+                lyrics_visible: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        save_position(&path, position).unwrap();
+        let (disk, error) = load(&path);
+        assert!(error.is_none());
+        assert!(disk.global_shortcuts);
+        assert!(!disk.lyrics_visible);
+        assert_eq!(disk.lyrics_position, Some(position));
+    }
+}
