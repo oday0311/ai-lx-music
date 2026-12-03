@@ -158,3 +158,43 @@ it('passes distinct Migu source identifiers from search to the LX script', () =>
     copyrightId: '6005751NC91',
   })
 })
+
+it('normalizes the legacy fields returned by the actual QQ search endpoint', () => {
+  const page = normalizeSearch(
+    'tx',
+    {
+      code: 0,
+      data: {
+        song: {
+          totalnum: 1,
+          list: [
+            {
+              songmid: '003LYCbo3NT9oj',
+              songid: 3353105,
+              songname: 'Piano',
+              albumname: 'Yours Truly',
+              albumid: 485167,
+              interval: 234,
+              singer: [{ name: 'Ariana Grande' }],
+              size128: 3744000,
+              strMediaMid: 'media-mid',
+            },
+          ],
+        },
+      },
+    },
+    1,
+  )
+  expect(page.tracks).toHaveLength(1)
+  expect(page.tracks[0]).toMatchObject({
+    sourceId: '003LYCbo3NT9oj',
+    name: 'Piano',
+    album: 'Yours Truly',
+    singer: 'Ariana Grande',
+    sourceData: {
+      songmid: '003LYCbo3NT9oj',
+      albumId: 485167,
+      types: [{ type: '128k', hash: 'media-mid' }],
+    },
+  })
+})

@@ -60,7 +60,7 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
         : source === 'kg'
           ? (row.Audioid ?? row.FileHash ?? '')
           : source === 'tx'
-            ? (row.mid ?? row.id ?? '')
+            ? (row.mid ?? row.songmid ?? row.id ?? row.songid ?? '')
             : source === 'wy'
               ? (row.id ?? '')
               : (row.copyrightId ?? row.songId ?? ''),
@@ -72,7 +72,7 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
         ? row.SONGNAME
         : source === 'kg'
           ? (row.OriSongName ?? row.SongName)
-          : row.name,
+          : (row.name ?? row.title ?? row.songname),
     )
     const singer = decode(
       source === 'kw'
@@ -106,7 +106,7 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
             ? row.al?.name
             : typeof row.album === 'object'
               ? row.album?.name
-              : row.album,
+              : (row.album ?? row.albumname),
     )
     const types =
       source === 'kg'
@@ -116,7 +116,18 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
               hash: row[['FileHash', 'HQFileHash', 'SQFileHash', 'ResFileHash'][i]],
             }))
             .filter((t) => t.hash)
-        : []
+        : source === 'tx'
+          ? ['128k', '320k', 'flac']
+              .map((type, i) => ({
+                type,
+                size:
+                  row.file?.[['size_128mp3', 'size_320mp3', 'size_flac'][i]] ??
+                  row[['size128', 'size320', 'sizeflac'][i]],
+                hash: row.file?.media_mid ?? row.media_mid ?? row.strMediaMid,
+              }))
+              .filter((entry) => Number(entry.size) > 0)
+              .map(({ type, hash }) => ({ type, hash }))
+          : []
     const sourceData = {
       name,
       singer,
@@ -125,7 +136,11 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
         source === 'kg' ? row.Audioid : source === 'mg' ? (row.songId ?? sourceId) : sourceId,
       copyrightId: source === 'mg' ? row.copyrightId : undefined,
       albumId:
-        source === 'kw' ? row.ALBUMID : source === 'wy' ? row.al?.id : (row.AlbumID ?? row.albumId),
+        source === 'kw'
+          ? row.ALBUMID
+          : source === 'wy'
+            ? row.al?.id
+            : (row.AlbumID ?? row.albumId ?? row.albumid),
       albumName: album,
       interval: `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')}`,
       hash: row.FileHash,

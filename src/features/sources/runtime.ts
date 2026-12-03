@@ -10,6 +10,31 @@ import {
   type SourceManifest,
 } from './protocol'
 import { type Track, type Quality, errorMessage } from '../../domain/music'
+// Repair identifiers in old saved Migu records at the source boundary only.
+function sourceMusicInfo(track: Track): Record<string, unknown> {
+  const info = track.sourceData ?? {
+    name: track.name,
+    singer: track.singer,
+    songmid: track.sourceId,
+    source: track.source,
+  }
+  if (track.source !== 'mg') return info
+  const raw = info.raw
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return info
+  const record = raw as Record<string, unknown>
+  const validId = (value: unknown) =>
+    (typeof value === 'string' && value.trim() !== '') ||
+    (typeof value === 'number' && Number.isFinite(value))
+  const repaired = { ...info }
+  if (!validId(repaired.copyrightId) && validId(record.copyrightId))
+    repaired.copyrightId = record.copyrightId
+  if (
+    validId(record.songId) &&
+    (!validId(repaired.songmid) || String(repaired.songmid) === String(repaired.copyrightId))
+  )
+    repaired.songmid = record.songId
+  return repaired
+}
 // Source DTOs may come from reactive queues, including proxies nested below a shallow copy.
 // Preserve the DTO shape and let postMessage reject unsupported values instead of silently
 // dropping them (as JSON serialization would). Shared references and cycles remain intact.
@@ -301,12 +326,7 @@ export class SourceRuntime {
             action: 'musicUrl',
             info: {
               type: quality,
-              musicInfo: track.sourceData ?? {
-                name: track.name,
-                singer: track.singer,
-                songmid: track.sourceId,
-                source: track.source,
-              },
+              musicInfo: sourceMusicInfo(track),
             },
           },
         })
@@ -368,12 +388,7 @@ export class SourceRuntime {
             source: track.source,
             action,
             info: {
-              musicInfo: track.sourceData ?? {
-                name: track.name,
-                singer: track.singer,
-                songmid: track.sourceId,
-                source: track.source,
-              },
+              musicInfo: sourceMusicInfo(track),
             },
           },
         })

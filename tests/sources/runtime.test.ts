@@ -435,3 +435,89 @@ it('failed metadata sends release slots immediately for a later valid request', 
   expect(result).not.toHaveProperty('error')
   expect(result).toHaveProperty('value.lyric', '[00:01]Recovered')
 })
+
+it.each(
+  (['musicUrl', 'lyric', 'pic'] as const).flatMap((action) =>
+    [
+      {
+        label: 'legacy',
+        songmid: '6005667KN03',
+        copyrightId: undefined,
+        expectedSongmid: '1145167522',
+      },
+      {
+        label: 'modern',
+        songmid: '1145167522',
+        copyrightId: '6005667KN03',
+        expectedSongmid: '1145167522',
+      },
+      {
+        label: 'custom',
+        songmid: 'custom-song',
+        copyrightId: 'custom-copy',
+        expectedSongmid: 'custom-song',
+      },
+    ].map((record) => ({ action, ...record })),
+  ),
+)(
+  'preserves correct Migu identifiers for $action / $label without rewriting the saved track',
+  async ({ action, songmid, copyrightId, expectedSongmid }) => {
+    const runtime = new SourceRuntime()
+    runtimes.push(runtime)
+    const { init, frame, start, post } = await boot(runtime)
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: {
+          token: start.token,
+          message: {
+            kind: 'inited',
+            data: {
+              sources: {
+                mg: { type: 'music', actions: ['musicUrl', 'lyric', 'pic'], qualitys: ['128k'] },
+              },
+            },
+          },
+        },
+      }),
+    )
+    await init
+    const sourceData = Object.freeze({
+      songmid,
+      ...(copyrightId ? { copyrightId } : {}),
+      raw: { songId: '1145167522', copyrightId: '6005667KN03' },
+    })
+    const track = {
+      id: 'mg:6005667KN03',
+      source: 'mg' as const,
+      sourceId: '6005667KN03',
+      name: 'Song',
+      singer: 'Singer',
+      album: '',
+      duration: 123,
+      sourceData,
+    }
+    const pending =
+      action === 'musicUrl'
+        ? runtime.resolve(track, '128k')
+        : action === 'lyric'
+          ? runtime.getLyrics(track)
+          : runtime.getPicture(track)
+    const request = (post.mock.calls.at(-1)![0] as any).message
+    const value = action === 'lyric' ? { lyric: '[00:01]hello' } : 'https://example.com/media'
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        source: frame.contentWindow,
+        data: { token: start.token, message: { kind: 'response', id: request.id, value } },
+      }),
+    )
+    await pending
+    expect(request.data.info.musicInfo).toMatchObject({
+      songmid: expectedSongmid,
+      copyrightId: copyrightId ?? '6005667KN03',
+    })
+    expect(sourceData.songmid).toBe(songmid)
+    if (copyrightId) expect(sourceData.copyrightId).toBe(copyrightId)
+    else expect(sourceData).not.toHaveProperty('copyrightId')
+  },
+)
