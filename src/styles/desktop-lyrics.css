@@ -60,7 +60,8 @@ body {
   gap: 4px;
 }
 
-.lyrics-controls button {
+.lyrics-controls button,
+.lyrics-retry {
   display: grid;
   place-items: center;
   width: 30px;
@@ -74,17 +75,20 @@ body {
   cursor: pointer;
 }
 
-.lyrics-controls button:hover:not(:disabled) {
+.lyrics-controls button:hover:not(:disabled),
+.lyrics-retry:hover:not(:disabled) {
   background: #303747;
   border-color: #4a546a;
 }
 
-.lyrics-controls button:focus-visible {
+.lyrics-controls button:focus-visible,
+.lyrics-retry:focus-visible {
   outline: 2px solid #a7bfff;
   outline-offset: 1px;
 }
 
-.lyrics-controls button:disabled {
+.lyrics-controls button:disabled,
+.lyrics-retry:disabled {
   color: #7e8394;
   cursor: default;
 }
@@ -117,4 +121,19 @@ body {
   color: #ffc0c4;
   font-size: 13px;
   overflow-wrap: anywhere;
+}
+
+.lyrics-recovery {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.lyrics-retry {
+  width: auto;
+  padding: 0 8px;
+  border-color: #4a546a;
+  font-size: 13px;
+  white-space: nowrap;
 }

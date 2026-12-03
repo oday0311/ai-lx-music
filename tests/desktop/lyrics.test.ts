@@ -25,6 +25,7 @@ let receive: (snapshot: unknown) => void
 let unlisten: ReturnType<typeof vi.fn>
 beforeEach(() => {
   unlisten = vi.fn()
+  edge.listen.mockReset()
   edge.listen.mockImplementation(async (name, handler) => {
     expect(name).toBe('desktop-lyrics-state')
     receive = (payload) => handler({ payload })
@@ -111,4 +112,40 @@ it('shows an action error and clears it after a successful retry', async () => {
   await toggle.trigger('click')
   await flushPromises()
   expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+})
+
+it('reconnects the same mounted lyrics window after a transient listener failure', async () => {
+  edge.listen.mockRejectedValueOnce(new Error('temporarily unavailable'))
+  const wrapper = mount(DesktopLyrics)
+  await flushPromises()
+  expect(wrapper.text()).toContain('无法读取桌面歌词')
+  expect(edge.invoke).not.toHaveBeenCalled()
+
+  const retry = wrapper.findAll('button').find((button) => button.text() === '重试')
+  expect(retry?.exists()).toBe(true)
+  await retry?.trigger('click')
+  await flushPromises()
+  expect(edge.invoke.mock.calls).toEqual([['desktop_get_lyrics']])
+  expect(wrapper.text()).toContain('First')
+  receive({ revision: 1, state: { ...baseState, currentLine: 'Reconnected' } })
+  await flushPromises()
+  expect(wrapper.text()).toContain('Reconnected')
+  expect(wrapper.text()).not.toContain('无法读取桌面歌词')
+  wrapper.unmount()
+  expect(unlisten).toHaveBeenCalledOnce()
+})
+
+it('retries a failed lyrics read through the registered listener', async () => {
+  edge.invoke.mockRejectedValueOnce(new Error('temporary read failure'))
+  const wrapper = mount(DesktopLyrics)
+  await flushPromises()
+
+  const retry = wrapper.findAll('button').find((button) => button.text() === '重试')
+  expect(retry?.exists()).toBe(true)
+  await retry?.trigger('click')
+  await flushPromises()
+  expect(edge.invoke.mock.calls).toEqual([['desktop_get_lyrics'], ['desktop_get_lyrics']])
+  expect(edge.listen).toHaveBeenCalledOnce()
+  expect(wrapper.text()).toContain('First')
+  wrapper.unmount()
 })

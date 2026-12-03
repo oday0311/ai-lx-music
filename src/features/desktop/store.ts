@@ -17,10 +17,10 @@ export const desktop = reactive({
 interface Connection {
   cleanup: Array<() => void>
   statusEvents: number
+  startup?: Promise<void>
 }
 
 let connection: Connection | undefined
-let startup: Promise<void> | undefined
 let pendingState: DesktopPlayerState | undefined
 let publishing = false
 
@@ -112,17 +112,20 @@ async function start(active: Connection) {
 
 export function initDesktop() {
   if (!isTauri()) return
-  if (!connection) {
-    connection = { cleanup: [], statusEvents: 0 }
-    startup = start(connection)
-  }
-  return startup
+  if (connection) return connection.startup
+  const active: Connection = { cleanup: [], statusEvents: 0 }
+  connection = active
+  desktop.busy = true
+  active.startup = start(active).finally(() => {
+    active.startup = undefined
+    if (connection === active) desktop.busy = false
+  })
+  return active.startup
 }
 
 export function stopDesktop() {
   const active = connection
   connection = undefined
-  startup = undefined
   pendingState = undefined
   for (const dispose of active?.cleanup ?? []) {
     // Tauri removes the listener locally before its native unlisten request.
@@ -135,12 +138,12 @@ export function stopDesktop() {
 
 export async function refreshDesktopStatus() {
   const active = connection
-  if (!active) await initDesktop()
-  else if (!desktop.busy) {
-    desktop.busy = true
-    await readStatus(active)
-    if (connection === active) desktop.busy = false
-  }
+  if (!active) return initDesktop()
+  if (active.startup) return active.startup
+  if (desktop.busy) return
+  desktop.busy = true
+  await readStatus(active)
+  if (connection === active) desktop.busy = false
 }
 
 export async function updateDesktopSettings(patch: DesktopSettingsPatch) {

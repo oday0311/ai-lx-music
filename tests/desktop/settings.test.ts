@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import DesktopSettingsPanel from '../../src/features/desktop/DesktopSettingsPanel.vue'
-import { initDesktop, stopDesktop } from '../../src/features/desktop/store'
+import { initDesktop, refreshDesktopStatus, stopDesktop } from '../../src/features/desktop/store'
 import type { DesktopStatus } from '../../src/features/desktop/types'
 
 const edge = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn() }))
@@ -110,4 +110,54 @@ it('re-reads after an update failure and preserves the error until a successful 
   await flushPromises()
   expect(shortcuts.element.checked).toBe(true)
   expect(view.find('[role="alert"]').exists()).toBe(false)
+})
+
+it('coalesces repeated startup retries until both native listeners are registered', async () => {
+  edge.listen.mockClear()
+  edge.listen.mockRejectedValueOnce(new Error('temporary listener failure'))
+  edge.invoke.mockImplementation(async (name) => {
+    if (name === 'desktop_get_status') return initial
+    if (name === 'desktop_publish_player') return
+    throw new Error('Unexpected command ' + name)
+  })
+  await initDesktop()
+  const view = mount(DesktopSettingsPanel)
+  const retry = view.get('button')
+  expect(view.get('[role="alert"]').text()).toContain('temporary listener failure')
+
+  let finishActions!: () => void
+  edge.listen.mockImplementationOnce(async (_name, handler) => {
+    receiveStatus = (payload) => handler({ payload })
+    return () => {}
+  })
+  edge.listen.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finishActions = () => resolve(() => {})
+      }),
+  )
+  await retry.trigger('click')
+  const repeated = refreshDesktopStatus()
+  await flushPromises()
+  expect(edge.invoke).not.toHaveBeenCalled()
+  expect(retry.element.disabled).toBe(true)
+
+  receiveStatus(initial)
+  await flushPromises()
+  expect(view.findAll('input').every((input) => input.element.disabled)).toBe(true)
+
+  finishActions()
+  await repeated
+  await flushPromises()
+  expect(edge.listen.mock.calls.map(([event]) => event)).toEqual([
+    'desktop-status',
+    'desktop-status',
+    'desktop-player-action',
+  ])
+  expect(edge.invoke.mock.calls.map(([command]) => command)).toEqual([
+    'desktop_get_status',
+    'desktop_publish_player',
+  ])
+  expect(view.findAll('input').every((input) => !input.element.disabled)).toBe(true)
+  view.unmount()
 })

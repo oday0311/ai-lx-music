@@ -2,12 +2,12 @@
 import { computed } from 'vue'
 import { useDesktopLyrics } from './lyrics-store'
 
-const { snapshot, loading, readError, actionError, toggle, hide, drag } = useDesktopLyrics()
+const { snapshot, loading, readError, actionError, retryRead, toggle, hide, drag } =
+  useDesktopLyrics()
 const state = computed(() => snapshot.value?.state)
 const song = computed(() => (state.value?.trackId ? state.value : undefined))
 const message = computed(() => {
-  if (loading.value) return '正在同步播放状态…'
-  if (readError.value) return readError.value
+  if (loading.value && !snapshot.value) return '正在同步播放状态…'
   if (!song.value) return '未播放歌曲'
   switch (song.value.lyricStatus) {
     case 'loading':
@@ -46,7 +46,13 @@ const message = computed(() => {
     </header>
     <div class="lyrics-body">
       <p v-if="actionError" class="lyrics-error" role="alert">{{ actionError }}</p>
-      <p v-if="message" class="lyrics-message" role="status">{{ message }}</p>
+      <div v-if="readError" class="lyrics-recovery">
+        <p class="lyrics-message" role="status">{{ readError }}</p>
+        <button type="button" class="lyrics-retry" :disabled="loading" @click="retryRead">
+          {{ loading ? '正在重试…' : '重试' }}
+        </button>
+      </div>
+      <p v-else-if="message" class="lyrics-message" role="status">{{ message }}</p>
       <template v-else>
         <p class="lyrics-line">{{ song?.currentLine }}</p>
         <p class="lyrics-next">{{ song?.nextLine }}</p>

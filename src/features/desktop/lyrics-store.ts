@@ -34,7 +34,7 @@ function actionMessage(error: unknown, fallback: string) {
 
 export function useDesktopLyrics() {
   const snapshot = shallowRef<DesktopLyricsSnapshot>()
-  const loading = ref(true)
+  const loading = ref(false)
   const readError = ref('')
   const actionError = ref('')
   let active = false
@@ -43,31 +43,37 @@ export function useDesktopLyrics() {
   function receive(value: unknown) {
     if (!active || !isSnapshot(value) || value.revision <= (snapshot.value?.revision ?? -1)) return
     snapshot.value = value
-    loading.value = false
     readError.value = ''
   }
 
-  onMounted(async () => {
-    active = true
+  async function retryRead() {
+    if (!active || loading.value) return
+    loading.value = true
     try {
-      const dispose = await getCurrentWebviewWindow().listen(
-        'desktop-lyrics-state',
-        ({ payload }) => receive(payload),
-      )
-      if (!active) {
-        await dispose()
-        return
+      if (!unlisten) {
+        const dispose = await getCurrentWebviewWindow().listen(
+          'desktop-lyrics-state',
+          ({ payload }) => receive(payload),
+        )
+        if (!active) {
+          await dispose()
+          return
+        }
+        unlisten = dispose
       }
-      unlisten = dispose
       const initial = await invoke('desktop_get_lyrics')
       if (!isSnapshot(initial)) throw new Error('无法读取桌面歌词')
       receive(initial)
     } catch {
-      if (active && !snapshot.value) {
-        loading.value = false
-        readError.value = '无法读取桌面歌词'
-      }
+      if (active && !snapshot.value) readError.value = '无法读取桌面歌词'
+    } finally {
+      if (active) loading.value = false
     }
+  }
+
+  onMounted(() => {
+    active = true
+    void retryRead()
   })
 
   onUnmounted(() => {
@@ -100,5 +106,5 @@ export function useDesktopLyrics() {
     return request(() => getCurrentWebviewWindow().startDragging(), '无法移动桌面歌词')
   }
 
-  return { snapshot, loading, readError, actionError, toggle, hide, drag }
+  return { snapshot, loading, readError, actionError, retryRead, toggle, hide, drag }
 }
