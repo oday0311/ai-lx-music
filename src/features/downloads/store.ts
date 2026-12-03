@@ -52,13 +52,23 @@ export async function downloadTrack(track: Track, url: string) {
     throw new Error(downloads.error)
   }
 }
+async function taskAction(action: () => Promise<void>) {
+  try {
+    await action()
+    downloads.error = ''
+  } catch (error) {
+    downloads.error = errorMessage(error)
+  }
+}
 export async function cancelDownload(id: string) {
-  await cancelNative(id)
+  await taskAction(() => cancelNative(id))
 }
 export async function clearDownload(id: string) {
-  await clearNative(id)
-  downloads.tasks = downloads.tasks.filter((task) => task.id !== id)
+  await taskAction(async () => {
+    await clearNative(id)
+    downloads.tasks = downloads.tasks.filter((task) => task.id !== id)
+  })
 }
 export async function resumeDownload(id: string) {
-  await resumeNative(id)
+  await taskAction(() => resumeNative(id))
 }

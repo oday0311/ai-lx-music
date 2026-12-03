@@ -82,3 +82,34 @@ it('routes a first-download preflight host rejection into explicit approval and 
   expect(requestedHosts).toEqual(['car-bj.kuwo.cn'])
   expect(downloads.error).toBe('请到设置授权 car-bj.kuwo.cn 后重试下载')
 })
+
+it.each([
+  ['cancel', 'cancelDownload', cancelDownload],
+  ['resume', 'resumeDownload', resumeDownload],
+  ['clear', 'clearDownload', clearDownload],
+] as const)(
+  'shows a native %s failure and lets a successful retry clear the error',
+  async (_, name, nativeAction) => {
+    const store = await import('../../src/features/downloads/store')
+    const task = {
+      id: 'download:retry',
+      track,
+      url: 'https://example.com/song.mp3',
+      destination: '/tmp/song.mp3',
+      tempPath: null,
+      status: 'interrupted' as const,
+      downloaded: 120,
+      total: 300,
+      error: null,
+    }
+    store.downloads.tasks = [task]
+    store.downloads.error = ''
+    nativeAction.mockRejectedValueOnce({ code: 'DOWNLOAD', message: '磁盘写入失败' })
+    await expect(store[name](task.id)).resolves.toBeUndefined()
+    expect(store.downloads.error).toContain('磁盘写入失败')
+    expect(store.downloads.tasks).toEqual([task])
+    await store[name](task.id)
+    expect(store.downloads.error).toBe('')
+    expect(store.downloads.tasks).toHaveLength(name === 'clearDownload' ? 0 : 1)
+  },
+)

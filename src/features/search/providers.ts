@@ -1,5 +1,6 @@
 // Response field mappings adapted from LX Music Desktop, lyswhut and contributors.
 import { invoke } from '@tauri-apps/api/core'
+import { miguAudioTypes } from '../sources/music-info'
 import type { SearchPage, Track, SourceId } from '../../domain/music'
 export const providers = [
   { id: 'kw', name: '酷我音乐' },
@@ -127,7 +128,9 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
               }))
               .filter((entry) => Number(entry.size) > 0)
               .map(({ type, hash }) => ({ type, hash }))
-          : []
+          : source === 'mg'
+            ? miguAudioTypes(row.audioFormats)
+            : []
     const sourceData = {
       name,
       singer,
@@ -146,7 +149,7 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
       hash: row.FileHash,
       albumAudioId: row.MixSongID,
       types,
-      _types: Object.fromEntries(types.map((t) => [t.type, { hash: t.hash }])),
+      _types: Object.fromEntries(types.map(({ type, ...data }) => [type, data])),
       raw: row,
     }
     tracks.push({

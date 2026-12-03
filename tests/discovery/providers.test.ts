@@ -477,3 +477,34 @@ it('preserves distinct Migu songId and copyrightId required by real LX sources',
     copyrightId: '6005751NC91',
   })
 })
+
+it('preserves actual Migu asize/isize audio sizes in playlist source data', () => {
+  const page = normalizeTracks(
+    'mg',
+    'playlist',
+    {
+      data: {
+        songList: [
+          {
+            songId: '1145167522',
+            copyrightId: '6005667KN03',
+            name: 'Hong Kong',
+            audioFormats: [
+              { formatType: 'PQ', asize: '3473033', isize: '3473033' },
+              { formatType: 'HQ', isize: '8682268' },
+            ],
+          },
+        ],
+      },
+    },
+    1,
+  )
+  expect(page.tracks[0].sourceData?.types).toEqual([
+    { type: '128k', size: '3473033' },
+    { type: '320k', size: '8682268' },
+  ])
+  expect(page.tracks[0].sourceData?._types).toEqual({
+    '128k': { size: '3473033' },
+    '320k': { size: '8682268' },
+  })
+})

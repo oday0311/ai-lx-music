@@ -198,3 +198,44 @@ it('normalizes the legacy fields returned by the actual QQ search endpoint', () 
     },
   })
 })
+
+it('preserves Migu audio formats and real asize/isize fields for source requests', () => {
+  const page = normalizeSearch(
+    'mg',
+    {
+      code: '000000',
+      songResultData: {
+        totalCount: 1,
+        resultList: [
+          [
+            {
+              songId: '1145167522',
+              copyrightId: '6005667KN03',
+              name: 'Hong Kong',
+              audioFormats: [
+                { formatType: 'PQ', asize: '3473033', isize: '3473033' },
+                { formatType: 'HQ', isize: '8682268' },
+                { formatType: 'SQ', size: '35621335' },
+                { formatType: 'ZQ24', androidSize: '76962086' },
+                { formatType: 'VIDEO', asize: '100' },
+              ],
+            },
+          ],
+        ],
+      },
+    },
+    1,
+  )
+  expect(page.tracks[0].sourceData?.types).toEqual([
+    { type: '128k', size: '3473033' },
+    { type: '320k', size: '8682268' },
+    { type: 'flac', size: '35621335' },
+    { type: 'flac24bit', size: '76962086' },
+  ])
+  expect(page.tracks[0].sourceData?._types).toEqual({
+    '128k': { size: '3473033' },
+    '320k': { size: '8682268' },
+    flac: { size: '35621335' },
+    flac24bit: { size: '76962086' },
+  })
+})

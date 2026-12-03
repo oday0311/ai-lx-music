@@ -1,4 +1,5 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core'
+import { miguAudioTypes } from './music-info'
 import { toRaw } from 'vue'
 import workerUrl from './source.worker?worker&url'
 import {
@@ -10,7 +11,7 @@ import {
   type SourceManifest,
 } from './protocol'
 import { type Track, type Quality, errorMessage } from '../../domain/music'
-// Repair identifiers in old saved Migu records at the source boundary only.
+// Repair old saved Migu metadata at the source boundary without changing the track.
 function sourceMusicInfo(track: Track): Record<string, unknown> {
   const info = track.sourceData ?? {
     name: track.name,
@@ -33,6 +34,29 @@ function sourceMusicInfo(track: Track): Record<string, unknown> {
     (!validId(repaired.songmid) || String(repaired.songmid) === String(repaired.copyrightId))
   )
     repaired.songmid = record.songId
+  const qualities = miguAudioTypes(record.audioFormats)
+  if (qualities.length) {
+    const sizes = new Map(qualities.map(({ type, size }) => [String(type), size]))
+    const fillSize = (value: unknown, type: unknown): unknown => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return value
+      const size = (value as Record<string, unknown>).size
+      const fallback = sizes.get(String(type))
+      return fallback && (size === undefined || size === null || size === '')
+        ? { ...value, size: fallback }
+        : value
+    }
+    repaired.types =
+      Array.isArray(info.types) && info.types.length
+        ? info.types.map((value) => fillSize(value, value?.type))
+        : qualities
+    const previous =
+      info._types && typeof info._types === 'object' && !Array.isArray(info._types)
+        ? (info._types as Record<string, unknown>)
+        : {}
+    const qualityMap = { ...previous }
+    for (const { type } of qualities) qualityMap[type] = fillSize(previous[type] ?? {}, type)
+    repaired._types = qualityMap
+  }
   return repaired
 }
 // Source DTOs may come from reactive queues, including proxies nested below a shallow copy.

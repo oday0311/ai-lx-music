@@ -446,6 +446,12 @@ it.each(
         expectedSongmid: '1145167522',
       },
       {
+        label: 'legacy-search',
+        songmid: '6005667KN03',
+        copyrightId: undefined,
+        expectedSongmid: '1145167522',
+      },
+      {
         label: 'modern',
         songmid: '1145167522',
         copyrightId: '6005667KN03',
@@ -460,8 +466,8 @@ it.each(
     ].map((record) => ({ action, ...record })),
   ),
 )(
-  'preserves correct Migu identifiers for $action / $label without rewriting the saved track',
-  async ({ action, songmid, copyrightId, expectedSongmid }) => {
+  'preserves correct Migu source metadata for $action / $label without rewriting the saved track',
+  async ({ action, label, songmid, copyrightId, expectedSongmid }) => {
     const runtime = new SourceRuntime()
     runtimes.push(runtime)
     const { init, frame, start, post } = await boot(runtime)
@@ -485,7 +491,19 @@ it.each(
     const sourceData = Object.freeze({
       songmid,
       ...(copyrightId ? { copyrightId } : {}),
-      raw: { songId: '1145167522', copyrightId: '6005667KN03' },
+      types: Object.freeze(
+        label === 'legacy-search'
+          ? []
+          : [{ type: '128k', size: label.startsWith('legacy') ? '' : 'custom size' }],
+      ),
+      _types: Object.freeze({
+        '128k': Object.freeze({ size: label.startsWith('legacy') ? '' : 'custom size' }),
+      }),
+      raw: {
+        songId: '1145167522',
+        copyrightId: '6005667KN03',
+        audioFormats: [{ formatType: 'PQ', asize: '3473033' }],
+      },
     })
     const track = {
       id: 'mg:6005667KN03',
@@ -516,6 +534,15 @@ it.each(
       songmid: expectedSongmid,
       copyrightId: copyrightId ?? '6005667KN03',
     })
+    expect(request.data.info.musicInfo.types).toEqual([
+      { type: '128k', size: label.startsWith('legacy') ? '3473033' : 'custom size' },
+    ])
+    expect(request.data.info.musicInfo._types).toEqual({
+      '128k': { size: label.startsWith('legacy') ? '3473033' : 'custom size' },
+    })
+    if (label === 'legacy-search') expect(sourceData.types).toHaveLength(0)
+    else expect(sourceData.types[0].size).toBe(label.startsWith('legacy') ? '' : 'custom size')
+    expect(sourceData._types['128k'].size).toBe(label.startsWith('legacy') ? '' : 'custom size')
     expect(sourceData.songmid).toBe(songmid)
     if (copyrightId) expect(sourceData.copyrightId).toBe(copyrightId)
     else expect(sourceData).not.toHaveProperty('copyrightId')

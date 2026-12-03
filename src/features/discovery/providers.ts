@@ -1,5 +1,6 @@
 // Platform field mappings adapted from LX Music Desktop (lyswhut and contributors).
 import { invoke } from '@tauri-apps/api/core'
+import { miguAudioTypes } from '../sources/music-info'
 import type { Track } from '../../domain/music'
 import type {
   DiscoverySource,
@@ -227,15 +228,7 @@ function platformTypes(
       .filter(([, size, available]) => available && size)
       .map(([type, size]) => ({ type: String(type), size: String(size) }))
   }
-  if (source === 'mg') {
-    const names: Record<string, string> = { PQ: '128k', HQ: '320k', SQ: 'flac', ZQ24: 'flac24bit' }
-    return (Array.isArray(row.audioFormats) ? row.audioFormats : [])
-      .filter((item: any) => names[item.formatType])
-      .map((item: any) => ({
-        type: names[item.formatType],
-        size: String(item.size ?? item.androidSize ?? ''),
-      }))
-  }
+  if (source === 'mg') return miguAudioTypes(row.audioFormats)
   return []
 }
 export function normalizeTracks(
