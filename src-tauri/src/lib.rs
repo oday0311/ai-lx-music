@@ -1,6 +1,7 @@
 mod benchmark;
 mod commands;
 mod db;
+mod desktop;
 mod discovery;
 mod downloads;
 mod error;
@@ -35,6 +36,7 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     app.manage(commands::AppState {
         db: std::sync::Arc::new(std::sync::Mutex::new(db)),
     });
+    desktop::setup(app.handle(), dir.join("desktop-settings.json"));
     Ok(())
 }
 
@@ -49,8 +51,15 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(commands::SourceHosts(std::sync::Mutex::new(std::collections::HashSet::new())))
         .manage(commands::Requests(std::sync::Mutex::new(std::collections::HashMap::new())))
+        .on_window_event(desktop::window_event)
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
+            desktop::desktop_get_status,
+            desktop::desktop_update_settings,
+            desktop::desktop_publish_player,
+            desktop::desktop_get_lyrics,
+            desktop::desktop_player_action,
+            desktop::desktop_hide_lyrics,
             benchmark::benchmark_download,
             benchmark::benchmark_probe,
             benchmark::benchmark_load_report,
@@ -85,6 +94,10 @@ pub fn run() {
             commands::revoke_remote_media,
             commands::download_source_script
         ])
-        .run(tauri::generate_context!())
-        .expect("无法启动 AI LX Music");
+        .build(tauri::generate_context!())
+        .expect("无法启动 AI LX Music")
+        .run(|_app,_event|{
+            #[cfg(target_os="macos")]
+            if matches!(_event,tauri::RunEvent::Reopen{..}) {desktop::restore_main(_app.clone())}
+        });
 }
