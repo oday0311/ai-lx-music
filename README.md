@@ -27,7 +27,7 @@ npm run tauri build
 - 深浅主题、进度/音量/队列控制；本地 LRC、酷我/酷狗在线歌词与封面，支持独立加载和重试。
 - 设置内置音源测试：选择 19 个仓库音源、1–3 轮测试，查看验证成功率、耗时、评分和逐曲失败原因；支持取消、本机保存以及 JSON / Markdown 导出。
 
-酷我、酷狗、QQ、网易云和咪咕在线歌单与排行榜已接入；单曲下载 MVP 已实现。平台接口真实联调已通过，完整原生播放/下载验收、多端同步和桌面集成仍待完成，详见 [迁移清单](docs/MIGRATION.md)。酷我真实整首播放、下载与异常退出续传已通过验收，其他平台实播仍逐项验证，详见 [P0 验收记录](docs/reports/2026-12-03-p0-validation.md)与[兼容范围](docs/SOURCE-COMPATIBILITY.md)。
+酷我、酷狗、QQ、网易云和咪咕在线歌单与排行榜已接入；单曲下载 MVP 已实现。平台接口真实联调已通过，完整原生播放/下载验收、多端同步仍待完成，详见 [迁移清单](docs/MIGRATION.md)。酷我真实整首播放、下载与异常退出续传已通过验收，其他平台实播仍逐项验证，详见 [P0 验收记录](docs/reports/2026-12-03-p0-validation.md)与[兼容范围](docs/SOURCE-COMPATIBILITY.md)。
 
 本项目固定 Rust 1.92.0。若终端优先使用 Homebrew 的旧 cargo，请将 rustup 放到 PATH 前面：
 
@@ -44,13 +44,29 @@ cargo test --manifest-path src-tauri/Cargo.toml platform_search_smoke -- --ignor
 
 授权代码来自 LX Music 的适配字段与图标；保留 LICENSE 与 docs/UPSTREAM-TERMS.md。
 
+## 桌面功能
+
+在「设置 → 桌面功能」中开启后台播放、全局快捷键或桌面歌词，三项默认关闭。启用「关闭主窗口时保留在系统托盘」且托盘可用时，关闭主窗口会隐藏窗口并继续播放。默认关闭主窗口会退出应用。
+
+系统托盘可显示主窗口、播放或暂停、切换曲目、显示或隐藏桌面歌词及退出。歌词浮窗置顶，显示当前曲目、当前歌词及下一行歌词，支持拖动、播放或暂停及关闭。应用记住歌词可见性和位置。
+
+启用全局快捷键后，macOS 使用 Command+Option，其他平台对应 Ctrl+Alt。
+
+| 组合键 | 操作 |
+|---|---|
+| CommandOrControl+Alt+Space | 播放或暂停 |
+| CommandOrControl+Alt+Left | 上一首 |
+| CommandOrControl+Alt+Right | 下一首 |
+
+组合键注册失败时，应用撤销本次注册并在设置显示错误。当前自动化、安装包与原生验收记录见 [桌面集成验收](docs/reports/2026-12-03-desktop-integration-validation.md)。
+
 ## macOS DMG 安装包
 
 ```sh
 npm run pack:mac
 ```
 
-输出位于 `src-tauri/target/release/bundle/dmg/`。打开 DMG 后将 AI LX Music 拖入 Applications。默认使用本地 ad-hoc 签名；面向外部分发的 Developer ID 签名与 Apple 公证需另外配置。当前主机生成 Apple Silicon（arm64）版本。
+DMG 输出位于 `src-tauri/target/release/bundle/dmg/`，应用包位于 `src-tauri/target/release/bundle/macos/`。打开 DMG 后将 AI LX Music 拖入 Applications。默认使用本地 ad-hoc 签名；面向外部分发的 Developer ID 签名与 Apple 公证需另外配置。当前主机生成 Apple Silicon（arm64）版本。
 
 ## App 内音源测试
 
