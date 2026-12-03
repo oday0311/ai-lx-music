@@ -18,7 +18,6 @@ pub fn set_visible(app: &AppHandle, show: bool, saved: Option<Position>) -> taur
             .min_inner_size(360., 110.)
             .visible(false)
             .focused(false)
-            .focusable(false)
             .decorations(false)
             .always_on_top(true)
             .resizable(true)
@@ -47,5 +46,64 @@ pub fn set_visible(app: &AppHandle, show: bool, saved: Option<Position>) -> taur
     if let Some(pos) = settings::place(saved, &areas, (size.width, size.height)) {
         window.set_position(PhysicalPosition::new(pos.x, pos.y))?;
     }
-    window.show()
+    show_without_activation(|v| window.set_focusable(v), || window.show())
+}
+
+fn show_without_activation(
+    mut set_focusable: impl FnMut(bool) -> tauri::Result<()>,
+    show: impl FnOnce() -> tauri::Result<()>,
+) -> tauri::Result<()> {
+    // macOS tries to make a window key when showing it. Restore keyboard eligibility
+    // after that call so a subsequent user interaction can focus the lyrics.
+    let shown = set_focusable(false).and_then(|()| show());
+    let restored = set_focusable(true);
+    match (shown, restored) {
+        (Err(first), Err(second)) => {
+            Err(std::io::Error::other(format!("{first}；无法恢复歌词窗口焦点：{second}")).into())
+        }
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    #[test]
+    fn showing_never_activates_but_allows_deliberate_focus_afterward() {
+        let focusable = Cell::new(true);
+        let active = Cell::new(false);
+        for _ in 0..2 {
+            show_without_activation(
+                |v| {
+                    focusable.set(v);
+                    Ok(())
+                },
+                || {
+                    active.set(focusable.get());
+                    Ok(())
+                },
+            )
+            .unwrap();
+            assert!(!active.get());
+            assert!(focusable.get());
+        }
+    }
+    #[test]
+    fn show_error_restores_keyboard_focusability() {
+        let focusable = Cell::new(true);
+        let error = show_without_activation(
+            |v| {
+                focusable.set(v);
+                Ok(())
+            },
+            || {
+                assert!(!focusable.get());
+                Err(std::io::Error::other("show failure").into())
+            },
+        )
+        .unwrap_err();
+        assert!(error.to_string().contains("show failure"));
+        assert!(focusable.get());
+    }
 }

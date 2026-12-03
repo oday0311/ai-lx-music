@@ -527,6 +527,7 @@ fn commit_visibility(
     let result = (|| {
         if changed {
             set(desired)?;
+            *effective = desired;
         }
         refresh(desired)?;
         save()
@@ -543,6 +544,8 @@ fn commit_visibility(
                         .message
                         .push_str(&format!("；无法读取歌词状态：{}", query.message)),
                 }
+            } else {
+                *effective = old;
             }
         }
         if let Err(recovery) = refresh(*effective) {
@@ -592,6 +595,43 @@ mod transaction_tests {
         assert!(result.is_err());
         assert!(!settings::load(&path).0.lyrics_visible);
         assert!(!reported && !shown.get() && !menu.get());
+    }
+    #[test]
+    fn failed_query_after_failed_rollback_keeps_last_confirmed_visibility() {
+        for desired in [true, false] {
+            let read_once = Cell::new(false);
+            let mut reported = !desired;
+            let menu = Cell::new(!desired);
+            let error = commit_visibility(
+                &mut reported,
+                desired,
+                || {
+                    if read_once.replace(true) {
+                        Err(fail("query failed"))
+                    } else {
+                        Ok(!desired)
+                    }
+                },
+                |show| {
+                    if show == desired {
+                        Ok(())
+                    } else {
+                        Err(fail("rollback failed"))
+                    }
+                },
+                |show| {
+                    menu.set(show);
+                    Ok(())
+                },
+                || Err(fail("write failed")),
+            )
+            .unwrap_err();
+            assert_eq!(reported, desired);
+            assert_eq!(menu.get(), desired);
+            for reason in ["write failed", "rollback failed", "query failed"] {
+                assert!(error.message.contains(reason));
+            }
+        }
     }
     fn rollback_failure(old: bool) {
         let shown = Cell::new(old);
