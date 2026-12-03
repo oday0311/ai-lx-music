@@ -188,3 +188,135 @@ it('preserves escaped angle brackets as description text', () => {
   )
   expect(result.description).toBe('精选 <Live> 录音')
 })
+
+it('normalizes QQ playlist and board payloads', () => {
+  const list = normalizeItems(
+    'tx' as any,
+    'playlists',
+    {
+      code: 0,
+      data: {
+        content: [
+          {
+            basic: {
+              tid: 12,
+              title: 'QQ 歌单',
+              creator: { nick: '作者' },
+              cover: { medium_url: 'https://y.gtimg.cn/a.jpg' },
+            },
+          },
+        ],
+        total_cnt: 1,
+      },
+    },
+    1,
+  )
+  expect(list.items[0]).toMatchObject({ id: '12', name: 'QQ 歌单', author: '作者' })
+  const songs = normalizeTracks(
+    'tx' as any,
+    'board',
+    {
+      code: 0,
+      songlist: [
+        {
+          mid: 'tx-1',
+          title: 'QQ Song',
+          singer: [{ name: 'Singer' }],
+          album: { name: 'Album' },
+          interval: 120,
+        },
+      ],
+      total_song_num: 1,
+      topinfo: { ListName: 'QQ 榜' },
+    },
+    1,
+  )
+  expect(songs.tracks[0]).toMatchObject({ sourceId: 'tx-1', name: 'QQ Song', singer: 'Singer' })
+})
+
+it('normalizes NetEase playlist and board payloads', () => {
+  const list = normalizeItems(
+    'wy' as any,
+    'playlists',
+    {
+      code: 200,
+      playlists: [
+        {
+          id: 1,
+          name: '网易歌单',
+          creator: { nickname: '作者' },
+          coverImgUrl: 'https://p1.music.126.net/a.jpg',
+        },
+      ],
+      total: 1,
+    },
+    1,
+  )
+  expect(list.items[0]).toMatchObject({ id: '1', name: '网易歌单', author: '作者' })
+  const songs = normalizeTracks(
+    'wy' as any,
+    'playlist',
+    {
+      code: 200,
+      playlist: {
+        name: '网易列表',
+        description: '介绍',
+        creator: { nickname: '作者' },
+        coverImgUrl: 'https://p1.music.126.net/a.jpg',
+        trackCount: 1,
+        tracks: [
+          { id: 2, name: 'WY Song', ar: [{ name: 'Singer' }], al: { name: 'Album' }, dt: 121000 },
+        ],
+      },
+    },
+    1,
+  )
+  expect(songs.tracks[0]).toMatchObject({ sourceId: '2', name: 'WY Song', duration: 121 })
+})
+
+it('normalizes Migu playlist and board payloads', () => {
+  const list = normalizeItems(
+    'mg' as any,
+    'playlists',
+    {
+      code: '000000',
+      data: {
+        contents: [
+          {
+            resType: '2021',
+            resId: '3',
+            txt: '咪咕歌单',
+            txt2: '介绍',
+            img: 'https://d.musicapp.migu.cn/a.jpg',
+          },
+        ],
+      },
+    },
+    1,
+  )
+  expect(list.items[0]).toMatchObject({ id: '3', name: '咪咕歌单' })
+  const songs = normalizeTracks(
+    'mg' as any,
+    'board',
+    {
+      code: '000000',
+      columnInfo: {
+        columnTitle: '咪咕榜',
+        contents: [
+          {
+            objectInfo: {
+              id: 'mg-1',
+              songId: 'mg-1',
+              name: 'MG Song',
+              singerList: [{ name: 'Singer' }],
+              album: 'Album',
+              duration: 122,
+            },
+          },
+        ],
+      },
+    },
+    1,
+  )
+  expect(songs.tracks[0]).toMatchObject({ sourceId: 'mg-1', name: 'MG Song', singer: 'Singer' })
+})

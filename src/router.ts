@@ -5,7 +5,7 @@ import SettingsView from './features/sources/SettingsView.vue'
 import PlaylistsView from './features/discovery/PlaylistsView.vue'
 import PlaylistDetailView from './features/discovery/PlaylistDetailView.vue'
 import LeaderboardView from './features/discovery/LeaderboardView.vue'
-import PendingView from './components/PendingView.vue'
+import DownloadsView from './features/downloads/DownloadsView.vue'
 export default createRouter({
   history: createWebHashHistory(),
   routes: [
@@ -27,8 +27,7 @@ export default createRouter({
     },
     {
       path: '/download',
-      component: PendingView,
-      props: { title: '下载管理', description: '下载任务功能安排在核心播放流程完成后迁移。' },
+      component: DownloadsView,
     },
     { path: '/:pathMatch(.*)*', redirect: '/list' },
   ],

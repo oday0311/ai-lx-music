@@ -21,14 +21,11 @@
   margin-bottom: 46px;
 }
 .brand-mark {
-  height: 39px;
-  width: 39px;
-  display: grid;
-  place-items: center;
-  color: white;
-  background: #4475ed;
-  border-radius: 13px;
-  box-shadow: 0 5px 10px #4475ed25;
+  height: 46px;
+  width: 46px;
+  display: block;
+  flex-shrink: 0;
+  margin: -3px;
 }
 .brand strong {
   font-size: 20px;
@@ -713,4 +710,55 @@ h1 {
   overflow-wrap: anywhere;
   font-size: 10px !important;
   margin-top: 12px;
+}
+
+.download-list {
+  display: grid;
+  gap: 12px;
+}
+.download-card {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 16px 18px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+}
+.download-main,
+.download-status {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.download-main {
+  flex: 1;
+}
+.download-main small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.download-status {
+  min-width: 180px;
+  justify-items: end;
+  text-align: right;
+}
+.download-status progress {
+  width: 180px;
+}
+.empty-downloads {
+  padding: 42px 24px;
+  border: 1px dashed var(--line);
+  border-radius: 16px;
+  text-align: center;
+}
+@media (max-width: 650px) {
+  .download-card {
+    display: grid;
+  }
+  .download-status {
+    justify-items: start;
+    text-align: left;
+  }
 }

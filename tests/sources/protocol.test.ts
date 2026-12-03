@@ -36,11 +36,11 @@ it('rejects oversized and recursive source messages', async () => {
   expect(() => assertSourceMessage(cyclic)).toThrow()
 })
 
-it('rejects unsupported binary payloads even when they have no enumerable fields', async () => {
+it('accepts bounded binary payloads even when they have no enumerable fields', async () => {
   const { assertSourceMessage } = await import('../../src/features/sources/protocol')
   expect(() =>
     assertSourceMessage({ kind: 'http', options: { body: new ArrayBuffer(8) } }),
-  ).toThrow()
+  ).not.toThrow()
 })
 it('allows shared non-cyclic manifest arrays', async () => {
   const { assertSourceMessage } = await import('../../src/features/sources/protocol')

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import Icon from './Icon.vue'
+import appIcon from '../assets/app-icon.svg'
 import { library } from '../features/library/store'
 const nav = [
   ['/search', 'search', '搜索音乐'],
@@ -12,7 +13,7 @@ const nav = [
 <template>
   <aside class="sidebar">
     <div class="brand">
-      <span class="brand-mark"><Icon name="music" :size="23" /></span>
+      <img class="brand-mark" :src="appIcon" alt="AI LX Music" />
       <div>
         <strong>LX Music<span class="brand-dot">.</span></strong
         ><small>让音乐回归纯粹</small>

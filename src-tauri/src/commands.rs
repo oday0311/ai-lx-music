@@ -237,9 +237,19 @@ pub fn approve_source_host(
     host: String,
 ) -> Result<()> {
     main_only(&window)?;
+    validate_source_host(&host)?;
+    state
+        .0
+        .lock()
+        .map_err(|e| AppError::new("LOCK", e))?
+        .insert(host);
+    Ok(())
+}
+
+fn validate_source_host(host: &str) -> Result<()> {
     let parsed =
         reqwest::Url::parse(&format!("https://{host}")).map_err(|e| AppError::new("HOST", e))?;
-    if parsed.host_str() != Some(host.as_str())
+    if parsed.host_str() != Some(host)
         || host.len() > 253
         || !host.contains('.')
         || host.parse::<std::net::IpAddr>().is_ok()
@@ -248,12 +258,32 @@ pub fn approve_source_host(
     {
         return Err(AppError::new("HOST", "无效的域名"));
     }
+    Ok(())
+}
+
+fn approve_hosts(state: &SourceHosts, hosts: Vec<String>) -> Result<()> {
+    if hosts.len() > 256 {
+        return Err(AppError::new("LIMIT", "每批最多授权 256 个域名"));
+    }
+    for host in &hosts {
+        validate_source_host(host)?;
+    }
     state
         .0
         .lock()
         .map_err(|e| AppError::new("LOCK", e))?
-        .insert(host);
+        .extend(hosts);
     Ok(())
+}
+
+#[tauri::command]
+pub fn approve_source_hosts(
+    window: WebviewWindow,
+    state: State<'_, SourceHosts>,
+    hosts: Vec<String>,
+) -> Result<()> {
+    main_only(&window)?;
+    approve_hosts(&state, hosts)
 }
 #[tauri::command]
 pub fn clear_source_hosts(window: WebviewWindow, state: State<'_, SourceHosts>) -> Result<()> {
@@ -274,6 +304,7 @@ pub async fn http_request(
     hosts: State<'_, SourceHosts>,
 ) -> Result<crate::network::HttpResponse> {
     main_only(&window)?;
+    let timeout = crate::network::request_timeout(&request)?;
     let (tx, rx) = tokio::sync::oneshot::channel();
     {
         let mut map = requests.0.lock().map_err(|e| AppError::new("LOCK", e))?;
@@ -290,7 +321,7 @@ pub async fn http_request(
         .lock()
         .map_err(|e| AppError::new("LOCK", e))?
         .clone();
-    let result = tokio::select! {value=crate::network::fetch_approved(request,&approved)=>value,_=rx=>Err(AppError::new("CANCELLED","请求已取消")),_=tokio::time::sleep(std::time::Duration::from_secs(20))=>Err(AppError::new("TIMEOUT","请求超时"))};
+    let result = tokio::select! {value=crate::network::fetch_approved(request,&approved)=>value,_=rx=>Err(AppError::new("CANCELLED","请求已取消")),_=tokio::time::sleep(timeout)=>Err(AppError::new("TIMEOUT","请求超时"))};
     requests
         .0
         .lock()
@@ -518,4 +549,64 @@ pub async fn fetch_track_artwork(
         .map_err(|e| AppError::new("LOCK", e))?
         .remove(&request_id);
     result
+}
+
+#[cfg(test)]
+mod source_host_approval_tests {
+    use super::*;
+    fn state() -> SourceHosts {
+        SourceHosts(Mutex::new(std::collections::HashSet::from([
+            "existing.example".into(),
+        ])))
+    }
+    #[test]
+    fn bulk_deduplicates_and_preserves_existing_hosts() {
+        let state = state();
+        approve_hosts(&state, vec!["new.example".into(), "new.example".into()]).unwrap();
+        assert_eq!(state.0.lock().unwrap().len(), 2);
+    }
+    #[test]
+    fn invalid_late_host_leaves_approvals_unchanged() {
+        let state = state();
+        let before = state.0.lock().unwrap().clone();
+        assert!(approve_hosts(&state, vec!["new.example".into(), "127.0.0.1".into()]).is_err());
+        assert_eq!(*state.0.lock().unwrap(), before);
+    }
+    #[test]
+    fn bulk_limit_counts_input_before_deduplication() {
+        let state = state();
+        approve_hosts(
+            &state,
+            (0..256).map(|i| format!("host{i}.example")).collect(),
+        )
+        .unwrap();
+        assert_eq!(state.0.lock().unwrap().len(), 257);
+        let before = state.0.lock().unwrap().clone();
+        assert!(approve_hosts(&state, vec!["extra.example".into(); 257]).is_err());
+        assert_eq!(*state.0.lock().unwrap(), before);
+        approve_hosts(&state, vec![]).unwrap();
+        assert_eq!(*state.0.lock().unwrap(), before);
+    }
+    #[test]
+    fn shared_validation_preserves_single_host_rules() {
+        for host in ["music.example", "sub.music.example"] {
+            validate_source_host(host).unwrap();
+        }
+        for host in [
+            "",
+            "localhost",
+            "127.0.0.1",
+            "[::1]",
+            "https://music.example",
+            "music.example/path",
+            "music.example:443",
+            "user@music.example",
+            "MUSIC.example",
+            "music.example?x=1",
+            "music.example#frag",
+        ] {
+            assert!(validate_source_host(host).is_err(), "{host}");
+        }
+        assert!(validate_source_host(&format!("{}.example", "a".repeat(254))).is_err());
+    }
 }

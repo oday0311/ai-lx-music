@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
-import { reactive } from 'vue'
+import { reactive, watch } from 'vue'
+import { sourceHostApprovals, grantSourceHosts, resetSourceHostApprovals } from './hostApprovals'
 import { sourceRuntime } from './runtime'
 import { scriptInfo, type SourceManifest } from './protocol'
 import { loadScript, saveScript, native, registerRemoteMedia } from '../../platform/desktop'
@@ -47,12 +48,19 @@ export function deactivateSource() {
   sources.active = false
 }
 export async function replaceSource(script: string) {
-  deactivateSource()
-  await invoke('clear_source_hosts')
-  sources.pendingHosts = []
-  await saveScript(script)
-  sources.script = script
-  sources.error = ''
+  if (sourceHostApprovals.busy) throw new Error('正在授权域名，请稍后再替换脚本')
+  sourceHostApprovals.busy = true
+  try {
+    deactivateSource()
+    await invoke('clear_source_hosts')
+    resetSourceHostApprovals()
+    sources.pendingHosts = []
+    await saveScript(script)
+    sources.script = script
+    sources.error = ''
+  } finally {
+    sourceHostApprovals.busy = false
+  }
 }
 setOnlineResolver(async (track) => {
   if (!sources.active) throw new Error('请先在设置中激活兼容的自定义音源')
@@ -79,16 +87,46 @@ sourceRuntime.onStopped = () => {
   sources.manifest = null
 }
 sourceRuntime.onHostApproval = (host) => {
-  if (!sources.pendingHosts.includes(host)) sources.pendingHosts.push(host)
+  if (!sourceHostApprovals.hosts.includes(host) && !sources.pendingHosts.includes(host))
+    sources.pendingHosts.push(host)
 }
-export async function approveHost(host: string) {
+watch(
+  () => sourceHostApprovals.hosts,
+  (hosts) => {
+    sources.pendingHosts = sources.pendingHosts.filter((host) => !hosts.includes(host))
+  },
+  { flush: 'sync' },
+)
+export async function approveHosts(hosts: string[]) {
+  const pending = new Set(sources.pendingHosts)
+  const stopTracking = watch(
+    () => sources.pendingHosts,
+    (hosts) => hosts.forEach((host) => pending.add(host)),
+    { deep: true, flush: 'sync' },
+  )
   try {
-    await invoke('approve_source_host', { host })
-    sources.pendingHosts = sources.pendingHosts.filter((h) => h !== host)
-    await activateSource()
+    const granted = await grantSourceHosts(hosts)
+    if (sources.script && granted.some((host) => pending.has(host))) {
+      sourceHostApprovals.busy = true
+      try {
+        await activateSource()
+      } finally {
+        sourceHostApprovals.busy = false
+      }
+    }
   } catch (e) {
     sources.error = errorMessage(e)
+  } finally {
+    stopTracking()
   }
+}
+export async function approveHost(host: string) {
+  await approveHosts([host])
+}
+export async function resolveDownloadUrl(track: import('../../domain/music').Track) {
+  if (track.source === 'local') throw new Error('本地歌曲不需要下载')
+  if (!sources.active) throw new Error('请先在设置中激活兼容的自定义音源')
+  return sourceRuntime.resolve(track, sources.quality)
 }
 
 setMetadataResolvers(

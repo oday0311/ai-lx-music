@@ -5,6 +5,8 @@ import { errorMessage } from '../../domain/music'
 import TrackTable from '../../components/TrackTable.vue'
 import { playTracks, currentTrack } from '../player/store'
 import { library, selectedPlaylist, addTracks, createPlaylist } from '../library/store'
+import { resolveDownloadUrl } from '../sources/store'
+import { downloadTrack } from '../downloads/store'
 const props = defineProps<{ tracks: Track[] }>()
 const notice = ref('')
 const saving = ref(false)
@@ -19,6 +21,13 @@ async function add(track: Track) {
     notice.value = errorMessage(e)
   } finally {
     saving.value = false
+  }
+}
+async function download(track: Track) {
+  try {
+    await downloadTrack(track, await resolveDownloadUrl(track))
+  } catch (e) {
+    notice.value = errorMessage(e)
   }
 }
 </script>
@@ -46,6 +55,8 @@ async function add(track: Track) {
         )
     "
     @add="add"
+    :downloadable="true"
+    @download="download"
   />
   <p class="muted">在线音频播放需要在设置中激活兼容的自定义源。</p>
 </template>

@@ -33,7 +33,10 @@ onBeforeUnmount(controller.cancel)
         @change="update({ source: ($event.target as HTMLSelectElement).value })"
       >
         <option value="kw">酷我音乐</option>
-        <option value="kg">酷狗音乐</option></select
+        <option value="kg">酷狗音乐</option>
+        <option value="tx">QQ 音乐</option>
+        <option value="wy">网易云音乐</option>
+        <option value="mg">咪咕音乐</option></select
       ><select
         aria-label="歌单排序"
         :value="route.query.sort || 'recommend'"

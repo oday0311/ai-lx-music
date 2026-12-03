@@ -10,15 +10,16 @@
 | globalThis.lx | Worker 全局只读绑定，与函数参数保持同一对象 | 兼容用户指定仓库脚本的宿主接口用法 |
 | lx.env / version | desktop / 2.0.0 | 声明 LX 协议版本，非完全兼容保证 |
 | lx.currentScriptInfo | name/description/version/author/homepage/rawScript | 从脚本注释解析 |
-| lx.request | 方法、headers、文本/JSON body、form、回调、取消 | Rust HTTP；20 秒总超时，8 MB 响应上限 |
-| request response | statusCode / headers / bytes / raw / body | body 尝试 JSON 解析；raw 从 Rust 保留的字节经 base64 传输后构造 Buffer，bytes 为原字节长度；覆盖非 UTF-8、NUL、JSON、中文与空回包测试。请求体仍限文本/JSON/form |
-| request timeout 选项 | 未逐请求支持 | 统一使用宿主超时；不假装兼容原 60 秒行为 |
-| multipart formData | 不支持 | 明确返回错误 |
+| lx.request | 方法、headers、文本/JSON body、form、回调、取消 | Rust HTTP；默认 20 秒、可设 1000–20000ms，8 MB 响应上限 |
+| request response | statusCode / headers / bytes / raw / body | body 尝试 JSON 解析；raw 从 Rust 保留的字节经 base64 传输后构造 Buffer，bytes 为原字节长度；覆盖非 UTF-8、NUL、JSON、中文与空回包测试。 |
+| request body | 文本、JSON、URL-encoded form、二进制 `bodyBase64` | 二进制请求体最多 2 MiB；`body` 与 `bodyBase64` 不能同时使用；Rust 按原始字节发送 |
+| request timeout 选项 | 支持 `timeout` 1000–20000ms | 默认 20000ms；超出范围拒绝；取消优先于超时；重定向沿用同一请求期限 |
+| multipart formData | 支持受限字段数组编码 | 普通字段与带 filename/contentType 的字节文件字段，最多64项、总计2MiB；不接受 File/Blob，不落盘；boundary 由宿主生成 |
 | buffer.from / bufToString | npm buffer | 原生 zlib 往返测试 |
 | crypto.md5 | CryptoJS | 原生 abc 已知结果自检 |
 | crypto.randomBytes | Web Crypto，返回 Buffer | 最多 65536 字节 |
 | crypto.aesEncrypt | AES-128/192/256 CBC/ECB，PKCS7 | 尚未覆盖外部脚本联调 |
-| crypto.rsaEncrypt | 不支持 | 明确拒绝 RSA_NO_PADDING |
+| crypto.rsaEncrypt | 1024 位 RSA 公钥 `RSA_NO_PADDING`，同步返回 Buffer | PEM/DER 公钥解析与固定向量测试；输入左侧补零至 128 字节；其他 padding、非 1024 位密钥和超长输入拒绝 |
 | zlib.inflate / deflate | pako，Promise<Buffer> | 原生 hello 往返自检 |
 | musicUrl | 返回 HTTP/HTTPS 字符串，校验 URL | 宿主协议单测；无外部真实源的实际音频验证 |
 | lyric / pic | 按manifest声明调用，校验歌词对象/长度与公开图片URL；失败可走酷我/酷狗平台回退 | runtime消息测试、独立取消/错误测试；未激活真实外部脚本验收此能力；平台接口真实验证通过 |
@@ -46,7 +47,7 @@
 
 原生响应增加 rawBase64 字段，与文本 body 从同一受限字节缓冲构造。Worker 不再从有损 UTF-8 文本反推 raw；对脚本隐藏传输字段，保留既有 statusCode、headers、statusMessage、body 回调结构。原生读取仍限制 8 MiB；base64 约增加三分之一编码体积，且同时保留文本副本。Worker → 主窗口的 2 MiB 脚本消息限制不用于这个反方向的宿主 HTTP 响应；该路径由原生读取限额控制。
 
-本轮验证为 Rust 序列化和真实 Worker 消息处理测试，不表示已验证任意第三方脚本的完整播放。RSA、multipart、二进制请求体、逐请求 timeout 仍未补齐。
+本轮验证覆盖 Rust 序列化、二进制请求体、multipart 编码、RSA 固定向量和 Worker 消息处理测试，不表示已验证任意第三方脚本的完整播放。真实外部音源整曲播放和声音输出仍需原生验收。
 
 ## 2026-11-29：歌词与封面动作
 

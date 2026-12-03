@@ -3,6 +3,7 @@ import { onMounted, watch, ref } from 'vue'
 import { library, initLibrary } from './features/library/store'
 import { initPlayer, setVolume, player } from './features/player/store'
 import { initSources } from './features/sources/store'
+import { initDownloads } from './features/downloads/store'
 import { health, native } from './platform/desktop'
 import AppSidebar from './components/AppSidebar.vue'
 import PlayerBar from './features/player/PlayerBar.vue'
@@ -21,6 +22,7 @@ onMounted(async () => {
   initPlayer()
   await initLibrary()
   await initSources()
+  await initDownloads()
   setVolume(library.data.settings.volume)
   if (native)
     try {

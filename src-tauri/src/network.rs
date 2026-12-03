@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
     net::IpAddr,
-    time::Duration,
+    time::{Duration, Instant},
 };
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,9 +15,54 @@ pub struct HttpRequest {
     #[serde(default)]
     pub headers: HashMap<String, String>,
     pub body: Option<String>,
+    #[serde(default)]
+    pub body_base64: Option<String>,
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 fn get_method() -> String {
     "GET".into()
+}
+const MAX_REQUEST_BODY: usize = 2 * 1024 * 1024;
+const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 20_000;
+const MIN_REQUEST_TIMEOUT_MS: u64 = 1_000;
+
+fn request_body(req: &HttpRequest) -> Result<Vec<u8>> {
+    if req.body.is_some() && req.body_base64.is_some() {
+        return Err(AppError::new(
+            "BODY",
+            "请求体不能同时使用 body 和 bodyBase64",
+        ));
+    }
+    let bytes = match (&req.body, &req.body_base64) {
+        (Some(body), None) => body.as_bytes().to_vec(),
+        (None, Some(encoded)) => STANDARD
+            .decode(encoded)
+            .map_err(|e| AppError::new("BODY", e))?,
+        (None, None) => Vec::new(),
+        (Some(_), Some(_)) => unreachable!(),
+    };
+    if bytes.len() > MAX_REQUEST_BODY {
+        return Err(AppError::new("SIZE", "请求体超过 2 MB"));
+    }
+    Ok(bytes)
+}
+
+pub(crate) fn request_timeout(req: &HttpRequest) -> Result<Duration> {
+    let milliseconds = req.timeout_ms.unwrap_or(DEFAULT_REQUEST_TIMEOUT_MS);
+    if !(MIN_REQUEST_TIMEOUT_MS..=DEFAULT_REQUEST_TIMEOUT_MS).contains(&milliseconds) {
+        return Err(AppError::new(
+            "TIMEOUT",
+            "请求 timeout 必须在 1000–20000 毫秒之间",
+        ));
+    }
+    Ok(Duration::from_millis(milliseconds))
+}
+
+fn redirect_as_get(req: &mut HttpRequest) {
+    req.method = "GET".into();
+    req.body = None;
+    req.body_base64 = None;
 }
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,18 +151,46 @@ async fn fetch_with_policy(
     }
     Ok(HttpResponse::from_bytes(status_code, headers, &bytes))
 }
+fn response_client(remaining: Duration, streaming: bool) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(remaining)
+        .read_timeout(remaining);
+    if streaming {
+        builder
+    } else {
+        builder.timeout(remaining)
+    }
+}
 pub async fn open_response(
-    mut req: HttpRequest,
+    req: HttpRequest,
     builtin_search: bool,
     approved_hosts: &HashSet<String>,
 ) -> Result<reqwest::Response> {
-    if req.body.as_ref().is_some_and(|b| b.len() > 2 * 1024 * 1024)
-        || req.headers.len() > 64
-        || req.url.len() > 8192
-    {
+    open_response_inner(req, builtin_search, approved_hosts, false).await
+}
+pub async fn open_stream_response(
+    req: HttpRequest,
+    approved_hosts: &HashSet<String>,
+) -> Result<reqwest::Response> {
+    open_response_inner(req, false, approved_hosts, true).await
+}
+async fn open_response_inner(
+    mut req: HttpRequest,
+    builtin_search: bool,
+    approved_hosts: &HashSet<String>,
+    streaming: bool,
+) -> Result<reqwest::Response> {
+    if req.headers.len() > 64 || req.url.len() > 8192 {
         return Err(AppError::new("SIZE", "请求过大"));
     }
+    let deadline = Instant::now() + request_timeout(&req)?;
     for _ in 0..5 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(AppError::new("TIMEOUT", "请求超时"));
+        }
         let url = reqwest::Url::parse(&req.url).map_err(|e| AppError::new("URL", e))?;
         if !["http", "https"].contains(&url.scheme())
             || !url.username().is_empty()
@@ -158,6 +231,12 @@ pub async fn open_response(
                     "www2.kugou.kugou.com",
                     "mobilecdnbj.kugou.com",
                     "songsearch.kugou.com",
+                    "c.y.qq.com",
+                    "u.y.qq.com",
+                    "music.163.com",
+                    "app.c.nf.migu.cn",
+                    "c.musicapp.migu.cn",
+                    "jadeite.migu.cn",
                     "raw.githubusercontent.com",
                 ]
                 .contains(&host));
@@ -180,11 +259,7 @@ pub async fn open_response(
                 "音源不能访问本机、内网或保留地址",
             ));
         }
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(15))
-            .read_timeout(Duration::from_secs(20))
+        let client = response_client(remaining, streaming)
             .resolve_to_addrs(host, &addresses)
             .build()
             .map_err(|e| AppError::new("NETWORK", e))?;
@@ -202,6 +277,7 @@ pub async fn open_response(
         {
             return Err(AppError::new("METHOD", "不支持的请求方法"));
         }
+        let body = request_body(&req)?;
         let mut builder = client
             .request(method, &url.to_string())
             .header("User-Agent", "Mozilla/5.0 AI-LX-Music/0.1");
@@ -219,13 +295,19 @@ pub async fn open_response(
             }
             builder = builder.header(name, value);
         }
-        if let Some(body) = &req.body {
-            builder = builder.body(body.clone());
+        if req.body.is_some() || req.body_base64.is_some() {
+            builder = builder.body(body);
         }
-        let response = builder
-            .send()
+        let response = tokio::time::timeout(remaining, builder.send())
             .await
-            .map_err(|e| AppError::new("NETWORK", e))?;
+            .map_err(|_| AppError::new("TIMEOUT", "请求超时"))?
+            .map_err(|e| {
+                if e.is_timeout() {
+                    AppError::new("TIMEOUT", "请求超时")
+                } else {
+                    AppError::new("NETWORK", e)
+                }
+            })?;
         if response.status().is_redirection() {
             let location = response
                 .headers()
@@ -244,8 +326,7 @@ pub async fn open_response(
                 || ((response.status() == 301 || response.status() == 302)
                     && req.method.eq_ignore_ascii_case("post"))
             {
-                req.method = "GET".into();
-                req.body = None;
+                redirect_as_get(&mut req);
             }
             req.url = next.to_string();
             continue;
@@ -254,57 +335,115 @@ pub async fn open_response(
     }
     Err(AppError::new("REDIRECT", "重定向次数过多"))
 }
-pub async fn search(source: &str, query: &str, page: u32) -> Result<serde_json::Value> {
+fn search_request(source: &str, query: &str, page: u32) -> Result<HttpRequest> {
     if query.trim().is_empty() || query.chars().count() > 200 || page == 0 || page > 1000 {
         return Err(AppError::new("VALIDATION", "搜索词或页码无效"));
     }
-    let mut url = match source {
-        "kw" => reqwest::Url::parse("https://search.kuwo.cn/r.s").unwrap(),
-        "kg" => reqwest::Url::parse("https://songsearch.kugou.com/song_search_v2").unwrap(),
+    let mut headers = HashMap::new();
+    let (url, method, body) = match source {
+        "kw" => {
+            let mut url = reqwest::Url::parse("https://search.kuwo.cn/r.s").unwrap();
+            url.query_pairs_mut().extend_pairs(&[
+                ("client", "kt"),
+                ("all", query),
+                ("pn", &(page - 1).to_string()),
+                ("rn", "30"),
+                ("uid", "794762570"),
+                ("ver", "kwplayer_ar_9.2.2.1"),
+                ("vipver", "1"),
+                ("show_copyright_off", "1"),
+                ("newver", "1"),
+                ("ft", "music"),
+                ("cluster", "0"),
+                ("strategy", "2012"),
+                ("encoding", "utf8"),
+                ("rformat", "json"),
+                ("vermerge", "1"),
+                ("mobi", "1"),
+                ("issubtitle", "1"),
+            ]);
+            (url, "GET", None)
+        }
+        "kg" => {
+            let mut url =
+                reqwest::Url::parse("https://songsearch.kugou.com/song_search_v2").unwrap();
+            url.query_pairs_mut().extend_pairs(&[
+                ("platform", "AndroidFilter"),
+                ("iscorrection", "1"),
+                ("keyword", query),
+                ("hifiquality", "0"),
+                ("pagesize", "30"),
+                ("PrivilegeFilter", "0"),
+                ("page", &page.to_string()),
+            ]);
+            (url, "GET", None)
+        }
+        "tx" => {
+            let mut url =
+                reqwest::Url::parse("https://c.y.qq.com/soso/fcgi-bin/client_search_cp").unwrap();
+            url.query_pairs_mut().extend_pairs(&[
+                ("format", "json"),
+                ("p", &page.to_string()),
+                ("n", "30"),
+                ("w", query),
+                ("aggr", "1"),
+                ("cr", "1"),
+                ("lossless", "1"),
+            ]);
+            (url, "GET", None)
+        }
+        "wy" => {
+            let mut form = reqwest::Url::parse("https://music.163.com/").unwrap();
+            form.query_pairs_mut().extend_pairs(&[
+                ("s", query),
+                ("type", "1"),
+                ("offset", &((page - 1) * 30).to_string()),
+                ("limit", "30"),
+                ("total", if page == 1 { "true" } else { "false" }),
+            ]);
+            let body = form.query().unwrap_or_default().to_string();
+            headers.insert(
+                "Content-Type".into(),
+                "application/x-www-form-urlencoded".into(),
+            );
+            (
+                reqwest::Url::parse("https://music.163.com/api/cloudsearch/pc").unwrap(),
+                "POST",
+                Some(body),
+            )
+        }
+        "mg" => {
+            let mut url =
+                reqwest::Url::parse("https://jadeite.migu.cn/music_search/v3/search/searchAll")
+                    .unwrap();
+            url.query_pairs_mut().extend_pairs(&[
+                ("isCorrect", "0"),
+                ("isCopyright", "1"),
+                ("searchSwitch", r#"{"song":1,"album":0,"singer":0,"tagSong":1,"mvSong":0,"bestShow":1,"lyricSong":0}"#),
+                ("pageSize", "30"),
+                ("text", query),
+                ("pageNo", &page.to_string()),
+                ("sort", "0"),
+                ("sid", "USS"),
+            ]);
+            headers.insert("User-Agent".into(), "Mozilla/5.0 AI-LX-Music/0.1".into());
+            (url, "GET", None)
+        }
         _ => return Err(AppError::new("PROVIDER", "该平台搜索尚未迁移")),
     };
-    if source == "kw" {
-        url.query_pairs_mut().extend_pairs(&[
-            ("client", "kt"),
-            ("all", query),
-            ("pn", &(page - 1).to_string()),
-            ("rn", "30"),
-            ("uid", "794762570"),
-            ("ver", "kwplayer_ar_9.2.2.1"),
-            ("vipver", "1"),
-            ("show_copyright_off", "1"),
-            ("newver", "1"),
-            ("ft", "music"),
-            ("cluster", "0"),
-            ("strategy", "2012"),
-            ("encoding", "utf8"),
-            ("rformat", "json"),
-            ("vermerge", "1"),
-            ("mobi", "1"),
-            ("issubtitle", "1"),
-        ]);
-    } else {
-        url.query_pairs_mut().extend_pairs(&[
-            ("platform", "AndroidFilter"),
-            ("iscorrection", "1"),
-            ("keyword", query),
-            ("hifiquality", "0"),
-            ("pagesize", "30"),
-            ("PrivilegeFilter", "0"),
-            ("page", &page.to_string()),
-        ]);
-    }
-    let response = fetch_with_policy(
-        HttpRequest {
-            url: url.to_string(),
-            method: "GET".into(),
-            headers: HashMap::new(),
-            body: None,
-        },
-        true,
-        &HashSet::new(),
-    )
-    .await?;
+    Ok(HttpRequest {
+        url: url.to_string(),
+        method: method.into(),
+        headers,
+        body,
+        body_base64: None,
+        timeout_ms: None,
+    })
+}
+
+pub async fn search(source: &str, query: &str, page: u32) -> Result<serde_json::Value> {
+    let req = search_request(source, query, page)?;
+    let response = fetch_with_policy(req, true, &HashSet::new()).await?;
     if !(200..300).contains(&response.status_code) {
         return Err(AppError::new(
             "HTTP",
@@ -317,6 +456,71 @@ pub async fn search(source: &str, query: &str, page: u32) -> Result<serde_json::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn streaming_keeps_reading_while_data_arrives_beyond_request_deadline() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0; 2048];
+            let _ = stream.read(&mut request);
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n")
+                .unwrap();
+            for _ in 0..6 {
+                std::thread::sleep(Duration::from_millis(60));
+                if stream.write_all(b"a").is_err() {
+                    break;
+                }
+            }
+        });
+        let result = async {
+            let client = response_client(Duration::from_millis(250), true)
+                .build()
+                .unwrap();
+            let mut response = client.get(format!("http://{address}")).send().await?;
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                bytes.extend_from_slice(&chunk);
+            }
+            Ok::<_, reqwest::Error>(bytes)
+        }
+        .await;
+        server.join().unwrap();
+        assert_eq!(result.unwrap(), b"aaaaaa");
+    }
+
+    #[test]
+    fn builds_search_requests_for_migrated_platforms() {
+        let tx = search_request("tx", "hello world", 2).unwrap();
+        assert!(tx
+            .url
+            .starts_with("https://c.y.qq.com/soso/fcgi-bin/client_search_cp"));
+        assert!(tx.url.contains("p=2"));
+
+        let wy = search_request("wy", "hello world", 2).unwrap();
+        assert_eq!(wy.method, "POST");
+        assert_eq!(wy.url, "https://music.163.com/api/cloudsearch/pc");
+        assert!(wy.body.unwrap().contains("s=hello+world"));
+
+        let mg = search_request("mg", "hello", 1).unwrap();
+        assert!(mg
+            .url
+            .starts_with("https://jadeite.migu.cn/music_search/v3/search/searchAll"));
+        assert!(mg.url.contains("pageNo=1"));
+    }
+
+    #[test]
+    fn rejects_unknown_search_provider() {
+        assert!(
+            matches!(search_request("unknown", "hello", 1), Err(error) if error.code == "PROVIDER")
+        );
+    }
     #[test]
     fn excludes_private_ips() {
         for ip in [
@@ -344,9 +548,82 @@ mod tests {
                 url: "file:///etc/passwd".into(),
                 method: "GET".into(),
                 headers: HashMap::new(),
-                body: None
+                body: None,
+                body_base64: None,
+                timeout_ms: None,
             }))
             .is_err());
+    }
+
+    #[test]
+    fn validates_binary_body_and_timeout_bounds() {
+        let binary = HttpRequest {
+            url: "https://example.com".into(),
+            method: "POST".into(),
+            headers: HashMap::new(),
+            body: None,
+            body_base64: Some("AP+A".into()),
+            timeout_ms: Some(1000),
+        };
+        assert_eq!(request_body(&binary).unwrap(), vec![0, 255, 128]);
+        assert_eq!(
+            request_timeout(&binary).unwrap(),
+            Duration::from_millis(1000)
+        );
+        let max = HttpRequest {
+            timeout_ms: Some(20_000),
+            ..binary.clone()
+        };
+        assert_eq!(request_timeout(&max).unwrap(), Duration::from_secs(20));
+        for timeout_ms in [Some(999), Some(20_001)] {
+            let request = HttpRequest {
+                timeout_ms,
+                ..binary.clone()
+            };
+            assert!(request_timeout(&request).is_err());
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_or_conflicting_request_bodies() {
+        let invalid = HttpRequest {
+            url: "https://example.com".into(),
+            method: "POST".into(),
+            headers: HashMap::new(),
+            body: None,
+            body_base64: Some("%%%".into()),
+            timeout_ms: None,
+        };
+        assert!(request_body(&invalid).is_err());
+        let conflicting = HttpRequest {
+            body: Some("text".into()),
+            body_base64: Some("dGV4dA==".into()),
+            ..invalid
+        };
+        assert!(request_body(&conflicting).is_err());
+        let oversized = HttpRequest {
+            body_base64: Some(STANDARD.encode(vec![0_u8; 2 * 1024 * 1024 + 1])),
+            body: None,
+            ..conflicting
+        };
+        assert!(request_body(&oversized).is_err());
+    }
+
+    #[test]
+    fn redirect_to_get_clears_text_and_binary_bodies() {
+        let mut request = HttpRequest {
+            url: "https://example.com".into(),
+            method: "POST".into(),
+            headers: HashMap::new(),
+            body: Some("text".into()),
+            body_base64: Some("dGV4dA==".into()),
+            timeout_ms: None,
+        };
+        redirect_as_get(&mut request);
+        assert_eq!(request.method, "GET");
+        assert!(request.body.is_none());
+        assert!(request.body_base64.is_none());
+        assert!(request_body(&request).unwrap().is_empty());
     }
 }
 
@@ -413,6 +690,8 @@ pub async fn latest_source(name: &str) -> Result<serde_json::Value> {
             method: "GET".into(),
             headers: HashMap::new(),
             body: None,
+            body_base64: None,
+            timeout_ms: None,
         },
         true,
         &HashSet::new(),
@@ -474,17 +753,19 @@ mod response_tests {
 
 /// Built-in provider URLs only; never accepts a script-supplied URL.
 pub(crate) async fn fetch_builtin_json(url: &str) -> Result<serde_json::Value> {
-    let response = fetch_with_policy(
-        HttpRequest {
-            url: url.into(),
-            method: "GET".into(),
-            headers: HashMap::new(),
-            body: None,
-        },
-        true,
-        &HashSet::new(),
-    )
-    .await?;
+    fetch_builtin_json_request(HttpRequest {
+        url: url.into(),
+        method: "GET".into(),
+        headers: HashMap::new(),
+        body: None,
+        body_base64: None,
+        timeout_ms: None,
+    })
+    .await
+}
+
+pub(crate) async fn fetch_builtin_json_request(req: HttpRequest) -> Result<serde_json::Value> {
+    let response = fetch_with_policy(req, true, &HashSet::new()).await?;
     if !(200..300).contains(&response.status_code) {
         return Err(AppError::new(
             "HTTP",
@@ -508,6 +789,8 @@ pub(crate) async fn fetch_bounded(
             method: "GET".into(),
             headers: HashMap::new(),
             body: None,
+            body_base64: None,
+            timeout_ms: None,
         },
         builtin,
         hosts,

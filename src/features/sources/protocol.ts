@@ -73,6 +73,16 @@ export function assertSourceMessage(message: unknown): void {
       return
     }
     if (value === null || typeof value !== 'object') return
+    if (value instanceof ArrayBuffer) {
+      if (value.byteLength > 2 * 1024 * 1024) throw new Error('音源消息超过 2 MB')
+      characters += value.byteLength
+      return
+    }
+    if (ArrayBuffer.isView(value)) {
+      if (value.byteLength > 2 * 1024 * 1024) throw new Error('音源消息超过 2 MB')
+      characters += value.byteLength
+      return
+    }
     const prototype = Object.getPrototypeOf(value)
     if (!Array.isArray(value) && prototype !== Object.prototype && prototype !== null)
       throw new Error('音源消息包含不支持的数据类型')

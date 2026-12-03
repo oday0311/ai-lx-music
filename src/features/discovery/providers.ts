@@ -32,9 +32,15 @@ export function safeArtwork(value: unknown): string | undefined {
     const u = new URL(String(value ?? '').replace('{size}', '240'))
     if (!['http:', 'https:'].includes(u.protocol) || u.username || u.password) return
     if (
-      !['kugou.com', 'kgimg.com', 'kuwo.cn'].some(
-        (h) => u.hostname === h || u.hostname.endsWith('.' + h),
-      )
+      ![
+        'kugou.com',
+        'kgimg.com',
+        'kuwo.cn',
+        'gtimg.cn',
+        'music.163.com',
+        '126.net',
+        'migu.cn',
+      ].some((h) => u.hostname === h || u.hostname.endsWith('.' + h))
     )
       return
     u.protocol = 'https:'
@@ -59,6 +65,27 @@ function rows(value: unknown): any[] {
   if (!Array.isArray(value)) throw new Error('平台返回格式变化，请稍后重试')
   return value
 }
+function platformRows(
+  source: DiscoverySource,
+  operation: 'playlists' | 'boards',
+  data: any,
+): any[] {
+  if (source === 'kw') return rows(operation === 'playlists' ? data.data?.data : data.child)
+  if (source === 'kg') return rows(operation === 'playlists' ? data.special_db : data.data?.info)
+  if (source === 'tx') {
+    const content =
+      data.playlist?.data?.FeedRsp?.List ??
+      data.playlist?.data?.content?.v_item ??
+      data.data?.content
+    return rows(operation === 'playlists' ? content : (data.data?.topList ?? data.topList)).map(
+      (row: any) => row.Playlist ?? row,
+    )
+  }
+  if (source === 'wy')
+    return rows(operation === 'playlists' ? data.playlists : (data.list ?? data.playlists))
+  const content = data.data?.contents ?? data.data?.contentItemList?.[1]?.itemList
+  return rows(operation === 'playlists' ? content : (data.list ?? content))
+}
 const stable = (v: unknown) =>
   v !== null && v !== undefined && String(v) !== '' && String(v) !== '0' ? String(v) : ''
 export function normalizeItems(
@@ -71,9 +98,12 @@ export function normalizeItems(
   check(d, source)
   let list: any[], total: number | undefined
   if (operation === 'playlists') {
-    list = rows(source === 'kw' ? d.data?.data : d.special_db)
-    total = source === 'kw' ? number(d.data?.total) : undefined
-  } else list = rows(source === 'kw' ? d.child : d.data?.info)
+    list = platformRows(source, operation, d)
+    total =
+      source === 'kw'
+        ? number(d.data?.total)
+        : number(d.total ?? d.data?.total ?? d.data?.totalCount)
+  } else list = platformRows(source, operation, d)
   const seen = new Set<string>()
   const items: DiscoveryItem[] = []
   for (const row of list) {
@@ -87,19 +117,43 @@ export function normalizeItems(
       operation === 'playlists'
         ? source === 'kw'
           ? row.id
-          : row.specialid
+          : source === 'kg'
+            ? row.specialid
+            : source === 'tx'
+              ? (row.basic?.tid ?? row.tid)
+              : source === 'wy'
+                ? row.id
+                : (row.resId ?? row.id)
         : source === 'kw'
           ? row.sourceid
-          : row.rankid,
+          : source === 'kg'
+            ? row.rankid
+            : source === 'tx'
+              ? (row.id ?? row.topid)
+              : source === 'wy'
+                ? row.id
+                : (row.rankId ?? row.id),
     )
     if (!/^\d+$/.test(id) || seen.has(id)) continue
     seen.add(id)
     items.push({
       id,
-      name: decode(row.name ?? row.specialname ?? row.rankname) || '未命名',
-      description: description(row.desc ?? row.intro ?? row.info),
-      author: decode(row.uname ?? row.nickname),
-      artwork: safeArtwork(row.img ?? row.pic ?? row.imgurl),
+      name:
+        decode(
+          row.name ??
+            row.specialname ??
+            row.rankname ??
+            row.basic?.title ??
+            row.topTitle ??
+            row.txt,
+        ) || '未命名',
+      description: description(row.desc ?? row.intro ?? row.info ?? row.basic?.desc ?? row.txt2),
+      author: decode(
+        row.uname ?? row.nickname ?? row.creator?.nickname ?? row.basic?.creator?.nick,
+      ),
+      artwork: safeArtwork(
+        row.img ?? row.pic ?? row.imgurl ?? row.coverImgUrl ?? row.basic?.cover?.medium_url,
+      ),
     })
   }
   return {
@@ -129,6 +183,48 @@ function kuwoTypes(row: Record<string, unknown>): { type: string; size: string }
       return [{ type, size: match[4].toUpperCase() }]
     })
 }
+function platformTypes(
+  source: DiscoverySource,
+  row: any,
+): { type: string; size?: string; hash?: string }[] {
+  if (source === 'tx') {
+    const file = row.file ?? row
+    return [
+      ['128k', file.size_128mp3, file.media_mid],
+      ['320k', file.size_320mp3, file.media_mid],
+      ['flac', file.size_flac, file.media_mid],
+      ['flac24bit', file.size_hires, file.media_mid],
+    ]
+      .filter(([, size]) => Number(size) > 0)
+      .map(([type, size, hash]) => ({
+        type: String(type),
+        size: String(size),
+        hash: String(hash ?? ''),
+      }))
+  }
+  if (source === 'wy') {
+    const privilege = row.privilege
+    const maxbr = Number(privilege?.maxbr ?? 0)
+    return [
+      ['128k', row.l?.size, maxbr >= 128000],
+      ['320k', row.h?.size, maxbr >= 320000],
+      ['flac', row.sq?.size, maxbr >= 999000],
+      ['flac24bit', row.hr?.size, privilege?.maxBrLevel === 'hires'],
+    ]
+      .filter(([, size, available]) => available && size)
+      .map(([type, size]) => ({ type: String(type), size: String(size) }))
+  }
+  if (source === 'mg') {
+    const names: Record<string, string> = { PQ: '128k', HQ: '320k', SQ: 'flac', ZQ24: 'flac24bit' }
+    return (Array.isArray(row.audioFormats) ? row.audioFormats : [])
+      .filter((item: any) => names[item.formatType])
+      .map((item: any) => ({
+        type: names[item.formatType],
+        size: String(item.size ?? item.androidSize ?? ''),
+      }))
+  }
+  return []
+}
 export function normalizeTracks(
   source: DiscoverySource,
   operation: 'playlist' | 'board',
@@ -145,43 +241,90 @@ export function normalizeTracks(
     songs = rows(s.data?.info)
     total = number(s.data.total)
     meta = meta.data
-  } else {
+  } else if (source === 'kw') {
     check(d, source)
     songs = rows(d.musiclist)
     meta = d
     total = number(d.total ?? d.num)
+  } else if (source === 'tx') {
+    check(d, source)
+    songs = rows(d.songlist ?? d.cdlist?.[0]?.songlist ?? d.data?.songlist)
+    meta = d.cdlist?.[0] ?? d.topinfo ?? d
+    total = number(d.total_song_num ?? d.cdlist?.[0]?.songnum ?? d.data?.total)
+  } else if (source === 'wy') {
+    check(d, source)
+    songs = rows(d.playlist?.tracks ?? d.result?.tracks ?? d.tracks)
+    meta = d.playlist ?? d.result ?? d
+    total = number(meta.trackCount ?? d.total)
+  } else {
+    check(d, source)
+    const songPayload = d.songs ?? d
+    songs = rows(
+      songPayload.data?.songList ??
+        songPayload.columnInfo?.contents?.map((x: any) => x.objectInfo) ??
+        songPayload.songList,
+    )
+    meta = d.info?.data ?? songPayload.data ?? songPayload.columnInfo ?? songPayload
+    total = number(meta.totalCount ?? songPayload.total)
   }
   const tracks: Track[] = []
   const seen = new Set<string>()
   for (const row of songs) {
-    const id = stable(source === 'kw' ? row.id : stable(row.audio_id) || row.hash)
+    const id = stable(
+      source === 'kw'
+        ? row.id
+        : source === 'kg'
+          ? stable(row.audio_id) || row.hash
+          : source === 'tx'
+            ? (row.mid ?? row.id)
+            : source === 'wy'
+              ? row.id
+              : (row.copyrightId ?? row.songId ?? row.id),
+    )
     if (!id || seen.has(id)) continue
     seen.add(id)
     const filename = decode(row.filename)
     const sep = filename.indexOf(' - ')
     const name =
-      (source === 'kw'
-        ? decode(row.name).trim()
-        : decode(row.songname).trim() ||
-          (sep >= 0 ? filename.slice(sep + 3).trim() : filename.trim())) || '未知歌曲'
+      source === 'kw'
+        ? decode(row.name).trim() || '未知歌曲'
+        : source === 'kg'
+          ? decode(row.songname).trim() ||
+            (sep >= 0 ? filename.slice(sep + 3).trim() : filename.trim()) ||
+            '未知歌曲'
+          : decode(row.title ?? row.name ?? row.songName).trim() || '未知歌曲'
     const singer =
       source === 'kw'
         ? decode(row.artist)
-        : (Array.isArray(row.authors)
-            ? row.authors
-                .map((a: any) => decode(a.author_name).trim())
-                .filter(Boolean)
+        : source === 'kg'
+          ? (Array.isArray(row.authors)
+              ? row.authors
+                  .map((a: any) => decode(a.author_name).trim())
+                  .filter(Boolean)
+                  .join('、')
+              : '') || (sep >= 0 ? filename.slice(0, sep).trim() : '')
+          : Array.isArray(row.singer ?? row.ar ?? row.singerList)
+            ? (row.singer ?? row.ar ?? row.singerList)
+                .map((s: any) => decode(s.name ?? s))
                 .join('、')
-            : '') || (sep >= 0 ? filename.slice(0, sep).trim() : '')
+            : decode(row.singer ?? row.artist ?? row.singerName ?? '')
     const duration =
-      number(source === 'kw' ? (row.song_duration ?? row.duration) : row.duration) ?? 0
-    const album = decode(row.album ?? row.album_name ?? row.remark)
+      number(
+        source === 'kw'
+          ? (row.song_duration ?? row.duration)
+          : source === 'wy'
+            ? Number(row.dt ?? 0) / 1000
+            : (row.duration ?? row.interval),
+      ) ?? 0
+    const album = decode(row.album?.name ?? row.album ?? row.album_name ?? row.remark)
     const types =
       source === 'kg'
         ? ['128k', '320k', 'flac', 'flac24bit']
             .map((type, i) => ({ type, hash: row[['hash', '320hash', 'sqhash', 'hash_high'][i]] }))
             .filter((t) => t.hash)
-        : kuwoTypes(row)
+        : source === 'kw'
+          ? kuwoTypes(row)
+          : platformTypes(source, row)
     tracks.push({
       id: `${source}:${id}`,
       source,
@@ -194,11 +337,11 @@ export function normalizeTracks(
         name,
         singer,
         source,
-        songmid: source === 'kw' ? id : row.audio_id,
-        albumId: row.albumid ?? row.album_id,
+        songmid: source === 'kw' ? id : source === 'kg' ? row.audio_id : id,
+        albumId: row.albumid ?? row.album_id ?? row.al?.id ?? row.albumId,
         albumName: album,
         interval: `${Math.floor(duration / 60)}:${String(Math.floor(duration % 60)).padStart(2, '0')}`,
-        hash: row.hash,
+        hash: row.hash ?? row.file?.media_mid,
         albumAudioId: row.album_audio_id,
         types,
         _types: Object.fromEntries(types.map(({ type, ...data }) => [type, data])),

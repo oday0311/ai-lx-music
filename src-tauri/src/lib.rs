@@ -1,6 +1,8 @@
+mod benchmark;
 mod commands;
 mod db;
 mod discovery;
+mod downloads;
 mod error;
 mod media;
 mod media_proxy;
@@ -15,6 +17,9 @@ fn setup(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std::error::Er
     app.manage(proxy);
     let dir = app.path().app_data_dir()?;
     std::fs::create_dir_all(&dir)?;
+    let downloads = downloads::DownloadState::open(dir.join("downloads.json"))
+        .map_err(|error| std::io::Error::other(error.message))?;
+    app.manage(downloads);
     let db = db::Database::open(&dir.join("library.sqlite3"))
         .map_err(|error| std::io::Error::other(error.message))?;
     for path in db
@@ -46,6 +51,11 @@ pub fn run() {
         .manage(commands::Requests(std::sync::Mutex::new(std::collections::HashMap::new())))
         .setup(setup)
         .invoke_handler(tauri::generate_handler![
+            benchmark::benchmark_download,
+            benchmark::benchmark_probe,
+            benchmark::benchmark_load_report,
+            benchmark::benchmark_save_report,
+            benchmark::benchmark_export,
             commands::fetch_track_lyrics,
             commands::fetch_track_artwork,
             commands::health,
@@ -64,7 +74,13 @@ pub fn run() {
             commands::search_music,
             commands::discovery_request,
             commands::approve_source_host,
+            commands::approve_source_hosts,
             commands::clear_source_hosts,
+            downloads::load_downloads,
+            downloads::start_download,
+            downloads::cancel_download,
+            downloads::resume_download,
+            downloads::clear_download,
             commands::register_remote_media,
             commands::revoke_remote_media,
             commands::download_source_script

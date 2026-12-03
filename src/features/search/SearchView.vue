@@ -5,6 +5,8 @@ import { createSearchController } from './store'
 import { type SearchPage, type SourceId, type Track, errorMessage } from '../../domain/music'
 import { library, addTracks, selectedPlaylist, createPlaylist } from '../library/store'
 import { playTracks, currentTrack } from '../player/store'
+import { resolveDownloadUrl } from '../sources/store'
+import { downloadTrack } from '../downloads/store'
 import TrackTable from '../../components/TrackTable.vue'
 import StatePanel from '../../components/StatePanel.vue'
 import Icon from '../../components/Icon.vue'
@@ -26,6 +28,13 @@ async function add(track: Track) {
     if (!selectedPlaylist.value) await createPlaylist('我喜欢的音乐')
     await addTracks(selectedPlaylist.value!.id, [track])
     added.value = `已加入「${selectedPlaylist.value!.name}」`
+  } catch (e) {
+    added.value = errorMessage(e)
+  }
+}
+async function download(track: Track) {
+  try {
+    await downloadTrack(track, await resolveDownloadUrl(track))
   } catch (e) {
     added.value = errorMessage(e)
   }
@@ -84,6 +93,8 @@ onBeforeUnmount(() => controller.cancel())
             )
         "
         @add="add"
+        :downloadable="true"
+        @download="download"
       />
       <div class="search-footer">
         <span>第 {{ page }} 页 · {{ state.value.total }} 首结果</span>

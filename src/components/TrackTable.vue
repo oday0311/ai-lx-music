@@ -2,8 +2,13 @@
 import type { Track } from '../domain/music'
 import { formatTime } from '../features/player/store'
 import Icon from './Icon.vue'
-defineProps<{ tracks: Track[]; activeId?: string; removable?: boolean }>()
-defineEmits<{ play: [track: Track]; add: [track: Track]; remove: [track: Track] }>()
+defineProps<{ tracks: Track[]; activeId?: string; removable?: boolean; downloadable?: boolean }>()
+defineEmits<{
+  play: [track: Track]
+  add: [track: Track]
+  remove: [track: Track]
+  download: [track: Track]
+}>()
 </script>
 <template>
   <div class="track-table" role="table" aria-label="歌曲列表">
@@ -40,6 +45,13 @@ defineEmits<{ play: [track: Track]; add: [track: Track]; remove: [track: Track] 
       <div class="row-actions">
         <button class="icon-button" title="播放" @click="$emit('play', t)">
           <Icon name="play" :size="16" /></button
+        ><button
+          v-if="downloadable && t.source !== 'local'"
+          class="icon-button"
+          title="下载"
+          @click="$emit('download', t)"
+        >
+          <Icon name="download" :size="16" /></button
         ><button
           class="icon-button"
           :title="removable ? '移除歌曲' : '加入歌单'"

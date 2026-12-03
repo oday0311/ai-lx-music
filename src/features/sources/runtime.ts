@@ -37,6 +37,84 @@ interface Pending {
   reject: (error: Error) => void
   timer: ReturnType<typeof setTimeout>
 }
+const MAX_REQUEST_BODY = 2 * 1024 * 1024
+const DEFAULT_REQUEST_TIMEOUT = 20_000
+const MIN_REQUEST_TIMEOUT = 1_000
+
+function asBytes(value: unknown): Uint8Array | null {
+  if (value instanceof ArrayBuffer) return new Uint8Array(value)
+  if (ArrayBuffer.isView(value))
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength)
+  return null
+}
+
+function toBase64(bytes: Uint8Array): string {
+  if (bytes.byteLength > MAX_REQUEST_BODY) throw new Error('请求体超过 2 MB')
+  let binary = ''
+  const chunk = 0x8000
+  for (let offset = 0; offset < bytes.length; offset += chunk)
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunk))
+  return btoa(binary)
+}
+
+function encodeMultipart(formData: unknown): { bodyBase64: string; contentType: string } {
+  if (!Array.isArray(formData) || formData.length > 64)
+    throw new Error('multipart formData 格式无效')
+  const boundaryBytes = new Uint8Array(18)
+  crypto.getRandomValues(boundaryBytes)
+  const boundary = `----AILX${Array.from(boundaryBytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+  const chunks: Uint8Array[] = []
+  const encoder = new TextEncoder()
+  let total = 0
+  const append = (value: Uint8Array) => {
+    total += value.byteLength
+    if (total > MAX_REQUEST_BODY) throw new Error('请求体超过 2 MB')
+    chunks.push(value)
+  }
+  for (const entry of formData) {
+    if (!entry || typeof entry !== 'object') throw new Error('multipart 字段格式无效')
+    const item = entry as Record<string, unknown>
+    if (typeof item.name !== 'string' || !item.name || item.name.length > 256)
+      throw new Error('multipart 字段名无效')
+    const bytes = asBytes(item.value)
+    const isFile = bytes !== null
+    if (
+      isFile &&
+      (typeof item.filename !== 'string' || !item.filename || item.filename.length > 256)
+    )
+      throw new Error('multipart 文件名无效')
+    if (isFile && (typeof item.contentType !== 'string' || item.contentType.length > 256))
+      throw new Error('multipart Content-Type 无效')
+    const disposition = `Content-Disposition: form-data; name="${item.name.replace(/[\r\n"]/g, '_')}"${isFile ? `; filename="${String(item.filename).replace(/[\r\n"]/g, '_')}"` : ''}`
+    append(encoder.encode(`--${boundary}\r\n${disposition}\r\n`))
+    if (isFile) append(encoder.encode(`Content-Type: ${item.contentType}\r\n`))
+    append(encoder.encode('\r\n'))
+    append(bytes ?? encoder.encode(String(item.value ?? '')))
+    append(encoder.encode('\r\n'))
+  }
+  append(encoder.encode(`--${boundary}--\r\n`))
+  const result = new Uint8Array(total)
+  let offset = 0
+  for (const chunk of chunks) {
+    result.set(chunk, offset)
+    offset += chunk.byteLength
+  }
+  return {
+    bodyBase64: toBase64(result),
+    contentType: `multipart/form-data; boundary=${boundary}`,
+  }
+}
+
+function normalizeTimeout(value: unknown): number {
+  if (value == null) return DEFAULT_REQUEST_TIMEOUT
+  if (
+    !Number.isInteger(value) ||
+    Number(value) < MIN_REQUEST_TIMEOUT ||
+    Number(value) > DEFAULT_REQUEST_TIMEOUT
+  )
+    throw new Error('请求 timeout 必须在 1000–20000 毫秒之间')
+  return Number(value)
+}
 export class SourceRuntime {
   private frame: HTMLIFrameElement | null = null
   private token = ''
@@ -146,17 +224,34 @@ export class SourceRuntime {
       this.requests.add(requestId)
       try {
         const options = message.options ?? {}
-        if (options.formData) throw new Error('暂不支持 multipart formData')
         const headers: Record<string, string> = { ...(options.headers ?? {}) }
         let body = options.body
+        let bodyBase64 = options.bodyBase64
+        if (body != null && bodyBase64 != null)
+          throw new Error('请求体不能同时使用 body 和 bodyBase64')
         if (options.form) {
           body = new URLSearchParams(options.form).toString()
           headers['Content-Type'] = 'application/x-www-form-urlencoded'
+        } else if (options.formData) {
+          if (body != null || bodyBase64 != null)
+            throw new Error('multipart 不能与其他请求体同时使用')
+          if (Object.keys(headers).some((name) => name.toLowerCase() === 'content-type'))
+            throw new Error('multipart Content-Type 由宿主生成')
+          const multipart = encodeMultipart(options.formData)
+          bodyBase64 = multipart.bodyBase64
+          headers['Content-Type'] = multipart.contentType
+        } else if (body == null && bodyBase64 == null) {
+          body = null
         } else if (body && typeof body === 'object') {
-          body = JSON.stringify(body)
+          const bytes = asBytes(body)
+          if (bytes) {
+            bodyBase64 = toBase64(bytes)
+            body = null
+          } else body = JSON.stringify(body)
           headers['Content-Type'] ??= 'application/json'
         }
         if (body != null && typeof body !== 'string') throw new Error('不支持的请求体')
+        if (bodyBase64 != null && typeof bodyBase64 !== 'string') throw new Error('不支持的请求体')
         const response = await invoke('http_request', {
           requestId,
           request: {
@@ -164,6 +259,8 @@ export class SourceRuntime {
             method: options.method ?? 'GET',
             headers,
             body: body ?? null,
+            bodyBase64: bodyBase64 ?? null,
+            timeoutMs: normalizeTimeout(options.timeout),
           },
         })
         if (this.frame === frame && this.token === token)

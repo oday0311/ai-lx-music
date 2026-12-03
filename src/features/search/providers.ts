@@ -4,11 +4,21 @@ import type { SearchPage, Track, SourceId } from '../../domain/music'
 export const providers = [
   { id: 'kw', name: '酷我音乐' },
   { id: 'kg', name: '酷狗音乐' },
+  { id: 'tx', name: 'QQ 音乐' },
+  { id: 'wy', name: '网易云音乐' },
+  { id: 'mg', name: '咪咕音乐' },
 ] as const
 function decode(value: unknown): string {
   const area = document.createElement('textarea')
   area.innerHTML = String(value ?? '')
   return area.value
+}
+function durationSeconds(value: unknown): number {
+  if (typeof value === 'string' && value.includes(':')) {
+    const [minutes, seconds] = value.split(':').map(Number)
+    if (Number.isFinite(minutes) && Number.isFinite(seconds)) return minutes * 60 + seconds
+  }
+  return Number(value) || 0
 }
 export function normalizeSearch(source: SourceId, raw: unknown, page: number): SearchPage {
   const data = raw as Record<string, any>
@@ -23,26 +33,81 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
       throw new Error('酷狗搜索返回格式变化或访问受限')
     rows = data.data.lists
     total = Number(data.data.total ?? 0)
+  } else if (source === 'tx') {
+    if (data?.code !== 0 || !Array.isArray(data?.data?.song?.list))
+      throw new Error('QQ 音乐搜索返回格式变化或访问受限')
+    rows = data.data.song.list
+    total = Number(data.data.song.totalnum ?? 0)
+  } else if (source === 'wy') {
+    const result = data?.result ?? data?.data
+    if (data?.code !== 200 || !Array.isArray(result?.songs))
+      throw new Error('网易云搜索返回格式变化或访问受限')
+    rows = result.songs
+    total = Number(result.songCount ?? result.totalCount ?? 0)
+  } else if (source === 'mg') {
+    if (data?.code !== '000000' || !Array.isArray(data?.songResultData?.resultList))
+      throw new Error('咪咕搜索返回格式变化或访问受限')
+    rows = data.songResultData.resultList.flatMap((group: any) =>
+      Array.isArray(group) ? group : [],
+    )
+    total = Number(data.songResultData.totalCount ?? 0)
   } else throw new Error('该平台搜索尚未迁移')
   const ids = new Set<string>()
   for (const row of rows) {
     const sourceId = String(
       source === 'kw'
         ? String(row.MUSICRID ?? '').replace(/^MUSIC_/, '')
-        : (row.Audioid ?? row.FileHash ?? ''),
+        : source === 'kg'
+          ? (row.Audioid ?? row.FileHash ?? '')
+          : source === 'tx'
+            ? (row.mid ?? row.id ?? '')
+            : source === 'wy'
+              ? (row.id ?? '')
+              : (row.copyrightId ?? row.songId ?? ''),
     )
     if (!sourceId || ids.has(sourceId)) continue
     ids.add(sourceId)
-    const name = decode(source === 'kw' ? row.SONGNAME : (row.OriSongName ?? row.SongName))
+    const name = decode(
+      source === 'kw'
+        ? row.SONGNAME
+        : source === 'kg'
+          ? (row.OriSongName ?? row.SongName)
+          : row.name,
+    )
     const singer = decode(
       source === 'kw'
         ? row.ARTIST
-        : Array.isArray(row.Singers)
+        : source === 'kg' && Array.isArray(row.Singers)
           ? row.Singers.map((s: any) => s.name).join('、')
-          : row.SingerName,
+          : source === 'kg'
+            ? row.SingerName
+            : Array.isArray(row.singer ?? row.ar ?? row.singerList)
+              ? (row.singer ?? row.ar ?? row.singerList).map((s: any) => s.name ?? s).join('、')
+              : (row.singer ?? row.SingerName ?? ''),
     )
-    const duration = Math.max(0, Number(source === 'kw' ? row.DURATION : row.Duration) || 0)
-    const album = decode(source === 'kw' ? row.ALBUM : row.AlbumName)
+    const duration = Math.max(
+      0,
+      durationSeconds(
+        source === 'kw'
+          ? row.DURATION
+          : source === 'kg'
+            ? row.Duration
+            : source === 'wy'
+              ? Number(row.dt ?? 0) / 1000
+              : (row.interval ?? row.duration),
+      ),
+    )
+    const album = decode(
+      source === 'kw'
+        ? row.ALBUM
+        : source === 'kg'
+          ? row.AlbumName
+          : typeof row.al === 'object'
+            ? row.al?.name
+            : typeof row.album === 'object'
+              ? row.album?.name
+              : row.album,
+    )
     const types =
       source === 'kg'
         ? ['128k', '320k', 'flac', 'flac24bit']
@@ -57,7 +122,8 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
       singer,
       source,
       songmid: source === 'kg' ? row.Audioid : sourceId,
-      albumId: source === 'kw' ? row.ALBUMID : row.AlbumID,
+      albumId:
+        source === 'kw' ? row.ALBUMID : source === 'wy' ? row.al?.id : (row.AlbumID ?? row.albumId),
       albumName: album,
       interval: `${Math.floor(duration / 60)}:${String(duration % 60).padStart(2, '0')}`,
       hash: row.FileHash,

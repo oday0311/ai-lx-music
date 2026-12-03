@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="tile" x1="150" y1="100" x2="900" y2="970" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#597CFF"/>
+      <stop offset=".48" stop-color="#4059DC"/>
+      <stop offset="1" stop-color="#252D87"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="512" y1="80" x2="512" y2="944" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity=".36"/>
+      <stop offset=".5" stop-color="#FFFFFF" stop-opacity=".04"/>
+      <stop offset="1" stop-color="#101A64" stop-opacity=".24"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="754" y1="242" x2="805" y2="295" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B1FFFA"/>
+      <stop offset="1" stop-color="#50DDD5"/>
+    </linearGradient>
+    <filter id="shadow" x="0" y="0" width="1024" height="1024" filterUnits="userSpaceOnUse">
+      <feDropShadow dx="0" dy="24" stdDeviation="24" flood-color="#172364" flood-opacity=".22"/>
+    </filter>
+  </defs>
+  <rect x="80" y="80" width="864" height="864" rx="196" fill="url(#tile)" filter="url(#shadow)"/>
+  <rect x="82" y="82" width="860" height="860" rx="194" fill="none" stroke="url(#rim)" stroke-width="4"/>
+  <g fill="#FFFFFF">
+    <rect x="250" y="450" width="60" height="124" rx="30"/>
+    <rect x="358" y="382" width="60" height="260" rx="30"/>
+    <rect x="466" y="318" width="60" height="388" rx="30"/>
+    <path d="M615 354C600 344 584 354 584 373V651C584 670 600 680 615 670L810 534C827 523 827 501 810 490Z"/>
+  </g>
+  <circle cx="785" cy="265" r="27" fill="url(#accent)"/>
+</svg>

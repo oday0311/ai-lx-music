@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest'
-import { normalizeSearch } from '../../src/features/search/providers'
+import { normalizeSearch, providers } from '../../src/features/search/providers'
+
+it('exposes all migrated providers in the search selector', () => {
+  expect(providers.map((provider) => provider.id)).toEqual(['kw', 'kg', 'tx', 'wy', 'mg'])
+})
 it('normalizes kw provider fields', () => {
   const page = normalizeSearch(
     'kw',
@@ -31,3 +35,106 @@ it('supports empty results', () =>
   expect(normalizeSearch('kg', { error_code: 0, data: { total: 0, lists: [] } }, 1).tracks).toEqual(
     [],
   ))
+
+it('normalizes QQ search results', () => {
+  const page = normalizeSearch(
+    'tx',
+    {
+      code: 0,
+      data: {
+        song: {
+          totalnum: 1,
+          list: [
+            {
+              mid: 'tx-mid',
+              name: 'QQ Song',
+              singer: [{ name: 'Singer' }],
+              album: { name: 'Album' },
+              interval: 125,
+            },
+          ],
+        },
+      },
+    },
+    2,
+  )
+  expect(page.tracks[0]).toMatchObject({
+    sourceId: 'tx-mid',
+    name: 'QQ Song',
+    singer: 'Singer',
+    album: 'Album',
+    duration: 125,
+  })
+  expect(page.total).toBe(1)
+})
+
+it('normalizes NetEase search results', () => {
+  const page = normalizeSearch(
+    'wy',
+    {
+      code: 200,
+      result: {
+        songCount: 1,
+        songs: [
+          {
+            id: 163,
+            name: 'WY Song',
+            ar: [{ name: 'Singer' }],
+            al: { id: 9, name: 'Album' },
+            dt: 126000,
+          },
+        ],
+      },
+    },
+    1,
+  )
+  expect(page.tracks[0]).toMatchObject({
+    sourceId: '163',
+    name: 'WY Song',
+    singer: 'Singer',
+    album: 'Album',
+    duration: 126,
+  })
+  expect(page.total).toBe(1)
+})
+
+it('normalizes Migu grouped search results', () => {
+  const page = normalizeSearch(
+    'mg',
+    {
+      code: '000000',
+      songResultData: {
+        totalCount: '1',
+        resultList: [
+          [
+            {
+              copyrightId: 'mg-copy',
+              songId: 'mg-song',
+              name: 'MG Song',
+              singerList: [{ name: 'Singer' }],
+              album: 'Album',
+              duration: 127,
+            },
+          ],
+        ],
+      },
+    },
+    1,
+  )
+  expect(page.tracks[0]).toMatchObject({
+    sourceId: 'mg-copy',
+    name: 'MG Song',
+    singer: 'Singer',
+    album: 'Album',
+    duration: 127,
+  })
+  expect(page.total).toBe(1)
+})
+
+it.each<['tx' | 'wy' | 'mg', unknown]>([
+  ['tx', { code: 1 }],
+  ['wy', { code: 500 }],
+  ['mg', { code: '1' }],
+])('rejects malformed %s response', (source, raw) => {
+  expect(() => normalizeSearch(source, raw, 1)).toThrow()
+})

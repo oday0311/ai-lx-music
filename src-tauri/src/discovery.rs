@@ -2,7 +2,7 @@ use crate::error::{AppError, Result};
 use reqwest::Url;
 
 fn urls(source: &str, operation: &str, id: &str, sort: &str, page: u32) -> Result<Vec<Url>> {
-    if !["kw", "kg"].contains(&source)
+    if !["kw", "kg", "tx", "wy", "mg"].contains(&source)
         || !["playlists", "playlist", "boards", "board"].contains(&operation)
         || !["recommend", "hot"].contains(&sort)
         || !(1..=1000).contains(&page)
@@ -15,8 +15,9 @@ fn urls(source: &str, operation: &str, id: &str, sort: &str, page: u32) -> Resul
             "平台、操作、编号、排序或页码无效",
         ));
     }
-    let zero = (page - 1).to_string();
-    let page = page.to_string();
+    let page_num = page;
+    let zero = (page_num - 1).to_string();
+    let page = page_num.to_string();
     let addresses = match (source, operation) {
         ("kw", "playlists") => vec![format!("http://wapi.kuwo.cn/api/pc/classify/playlist/getRcmPlayList?loginUid=0&loginSid=0&appUid=76039576&pn={page}&rn=20&order={}", if sort == "hot" {"hot"} else {"new"})],
         ("kw", "playlist") => vec![format!("http://nplserver.kuwo.cn/pl.svc?op=getlistinfo&pid={id}&pn={zero}&rn=30&encode=utf8&keyset=pl2012&identity=kuwo&pcmp4=1&vipver=MUSIC_9.0.5.0_W1&newver=1")],
@@ -26,6 +27,20 @@ fn urls(source: &str, operation: &str, id: &str, sort: &str, page: u32) -> Resul
         ("kg", "playlist") => vec![format!("http://mobilecdnbj.kugou.com/api/v3/special/song?specialid={id}&page={page}&pagesize=30&version=9108&plat=0"),format!("http://mobilecdnbj.kugou.com/api/v5/special/info?specialid={id}")],
         ("kg", "boards") => vec!["http://mobilecdnbj.kugou.com/api/v5/rank/list?version=9108&plat=0&showtype=2&parentid=0&apiver=6&area_code=1&withsong=1".into()],
         ("kg", "board") => vec![format!("http://mobilecdnbj.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&pagesize=30&area_code=1&page={page}&rankid={id}&with_res_tag=0&show_portrait_mv=1")],
+        ("tx", "playlists") => {
+            let payload = serde_json::json!({"comm":{"cv":1602,"ct":20},"playlist":{"module":"music.playlist.PlaylistSquare","method":"GetRecommendWhole","param":{"IsReqFeed":true,"FeedReq":{"From":(page_num - 1) * 36,"Size":36}}}});
+            let mut url = Url::parse("https://u.y.qq.com/cgi-bin/musicu.fcg").unwrap();
+            url.query_pairs_mut().append_pair("format", "json").append_pair("data", &payload.to_string());
+            vec![url.to_string()]
+        }
+        ("tx", "playlist") => vec![format!("https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid={id}&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0")],
+        ("tx", "boards") => vec!["https://c.y.qq.com/v8/fcg-bin/fcg_myqq_toplist.fcg?g_tk=1928093487&inCharset=utf-8&outCharset=utf-8&notice=0&format=json&uin=0&needNewCode=1&platform=h5".into()],
+        ("tx", "board") => vec![format!("https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg?topid={id}&page={}&num=30&song_begin={}&song_num=30&format=json", page, (page_num - 1) * 30)],
+        ("wy", "playlists") => vec![format!("https://music.163.com/api/playlist/list?cat=%E5%85%A8%E9%83%A8&order={}&limit=30&offset={}", if sort == "hot" { "hot" } else { "new" }, (page_num - 1) * 30)],
+        ("wy", "playlist") | ("wy", "board") => vec![format!("https://music.163.com/api/playlist/detail?id={id}&limit=1000&offset={}", (page_num - 1) * 1000)],
+        ("mg", "playlists") => vec![format!("https://app.c.nf.migu.cn/pc/bmw/page-data/playlist-square-recommend/v1.0?templateVersion=2&pageNo={page}")],
+        ("mg", "playlist") => vec![format!("https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0?pageNo={page}&pageSize=50&playlistId={id}"), format!("https://c.musicapp.migu.cn/MIGUM3.0/resource/playlist/v2.0?playlistId={id}")],
+        ("mg", "board") => vec![format!("https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/querycontentbyId.do?columnId={id}&needAll=0")],
         _ => unreachable!(),
     };
     addresses
@@ -41,8 +56,36 @@ pub async fn request(
     sort: &str,
     page: u32,
 ) -> Result<serde_json::Value> {
+    if operation == "boards" && source == "wy" {
+        return Ok(serde_json::json!({"list":[
+            {"id":19723756,"name":"飙升榜"},{"id":3779629,"name":"新歌榜"},{"id":2884035,"name":"原创榜"},{"id":3778678,"name":"热歌榜"}
+        ]}));
+    }
+    if operation == "boards" && source == "mg" {
+        return Ok(serde_json::json!({"list":[
+            {"id":27553319,"name":"新歌榜"},{"id":27186466,"name":"热歌榜"},{"id":27553408,"name":"原创榜"},{"id":23189399,"name":"内地榜"},{"id":19190036,"name":"欧美榜"}
+        ]}));
+    }
     let urls = urls(source, operation, id, sort, page)?;
-    let songs = crate::network::fetch_builtin_json(urls[0].as_str()).await?;
+    let songs = if source == "tx" && operation == "playlist" {
+        let mut headers = std::collections::HashMap::new();
+        headers.insert("Origin".into(), "https://y.qq.com".into());
+        headers.insert(
+            "Referer".into(),
+            format!("https://y.qq.com/n/yqq/playsquare/{id}.html"),
+        );
+        crate::network::fetch_builtin_json_request(crate::network::HttpRequest {
+            url: urls[0].to_string(),
+            method: "GET".into(),
+            headers,
+            body: None,
+            body_base64: None,
+            timeout_ms: None,
+        })
+        .await?
+    } else {
+        crate::network::fetch_builtin_json(urls[0].as_str()).await?
+    };
     if urls.len() == 2 {
         let info = crate::network::fetch_builtin_json(urls[1].as_str()).await?;
         Ok(serde_json::json!({"songs": songs, "info": info}))
@@ -140,6 +183,67 @@ mod tests {
             .query_pairs()
             .any(|(k, v)| k == "t" && v == "6"));
     }
+
+    #[test]
+    fn fixed_urls_for_migrated_platforms() {
+        for (source, operation, host, path) in [
+            ("tx", "playlists", "u.y.qq.com", "/cgi-bin/musicu.fcg"),
+            (
+                "tx",
+                "playlist",
+                "c.y.qq.com",
+                "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg",
+            ),
+            (
+                "tx",
+                "boards",
+                "c.y.qq.com",
+                "/v8/fcg-bin/fcg_myqq_toplist.fcg",
+            ),
+            (
+                "tx",
+                "board",
+                "c.y.qq.com",
+                "/v8/fcg-bin/fcg_v8_toplist_cp.fcg",
+            ),
+            ("wy", "playlists", "music.163.com", "/api/playlist/list"),
+            ("wy", "playlist", "music.163.com", "/api/playlist/detail"),
+            ("wy", "board", "music.163.com", "/api/playlist/detail"),
+            (
+                "mg",
+                "playlists",
+                "app.c.nf.migu.cn",
+                "/pc/bmw/page-data/playlist-square-recommend/v1.0",
+            ),
+            (
+                "mg",
+                "playlist",
+                "app.c.nf.migu.cn",
+                "/MIGUM3.0/resource/playlist/song/v2.0",
+            ),
+            (
+                "mg",
+                "board",
+                "app.c.nf.migu.cn",
+                "/MIGUM2.0/v1.0/content/querycontentbyId.do",
+            ),
+        ] {
+            let result = urls(
+                source,
+                operation,
+                if operation == "playlists" || operation == "boards" {
+                    ""
+                } else {
+                    "123"
+                },
+                "hot",
+                2,
+            )
+            .unwrap();
+            assert_eq!(result[0].host_str(), Some(host), "{source} {operation}");
+            assert_eq!(result[0].path(), path, "{source} {operation}");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -226,6 +330,68 @@ mod live_tests {
             println!(
                 "{source} first board {board_id}: {} songs",
                 songs.as_array().unwrap().len()
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "requires live QQ, NetEase and Migu platform network"]
+    async fn migrated_platform_discovery_smoke() {
+        let cases = [
+            ("tx", "7217720898", "26"),
+            ("wy", "3779629", "3778678"),
+            ("mg", "161044573", "27553319"),
+        ];
+        for (source, playlist_id, board_id) in cases {
+            let lists = super::request(source, "playlists", "", "recommend", 1).await;
+            assert!(lists.is_ok(), "{source} playlists: {:?}", lists.err());
+            let boards = super::request(source, "boards", "", "recommend", 1).await;
+            assert!(boards.is_ok(), "{source} boards: {:?}", boards.err());
+            let playlist = super::request(source, "playlist", playlist_id, "recommend", 1).await;
+            assert!(playlist.is_ok(), "{source} playlist: {:?}", playlist.err());
+            let board = super::request(source, "board", board_id, "recommend", 1).await;
+            assert!(board.is_ok(), "{source} board: {:?}", board.err());
+            let lists = lists.unwrap();
+            let boards = boards.unwrap();
+            let playlist = playlist.unwrap();
+            let board = board.unwrap();
+            let arrays = match source {
+                "tx" => [
+                    lists.pointer("/playlist/data/FeedRsp/List"),
+                    boards.pointer("/data/topList"),
+                    playlist.pointer("/cdlist/0/songlist"),
+                    board.pointer("/songlist"),
+                ],
+                "wy" => [
+                    lists.get("playlists"),
+                    boards.get("list"),
+                    playlist.pointer("/result/tracks"),
+                    board.pointer("/result/tracks"),
+                ],
+                _ => [
+                    lists
+                        .pointer("/data/contents")
+                        .or_else(|| lists.pointer("/data/contentItemList")),
+                    boards.get("list"),
+                    playlist.pointer("/songs/data/songList"),
+                    board.pointer("/columnInfo/contents"),
+                ],
+            };
+            for (kind, value) in ["playlists", "boards", "playlist", "board"]
+                .into_iter()
+                .zip(arrays)
+            {
+                assert!(
+                    value.is_some_and(Value::is_array),
+                    "{source} {kind} response shape: {value:?}"
+                );
+            }
+            println!(
+                "{source}: playlists={}, boards={}, playlist={}, board={}",
+                lists.to_string().len(),
+                boards.to_string().len(),
+                playlist.to_string().len(),
+                board.to_string().len()
             );
         }
     }

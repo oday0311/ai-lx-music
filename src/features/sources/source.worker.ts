@@ -17,6 +17,105 @@ const toWords = (value: any) =>
   CryptoJS.lib.WordArray.create(Buffer.from(value) as unknown as number[])
 const fromWords = (words: CryptoJS.lib.WordArray) =>
   Buffer.from(words.toString(CryptoJS.enc.Hex), 'hex')
+type RsaPublicKey = { modulus: bigint; exponent: bigint; size: number }
+const derLength = (bytes: Uint8Array, offset: number) => {
+  const first = bytes[offset++]
+  if (first < 0x80) return { length: first, offset }
+  const count = first & 0x7f
+  if (!count || count > 4 || offset + count > bytes.length) throw new Error('RSA 公钥 DER 长度无效')
+  let length = 0
+  for (let i = 0; i < count; i++) length = length * 256 + bytes[offset++]
+  return { length, offset }
+}
+const derPart = (bytes: Uint8Array, offset: number) => {
+  if (offset >= bytes.length) throw new Error('RSA 公钥 DER 数据不完整')
+  const tag = bytes[offset++]
+  const parsed = derLength(bytes, offset)
+  const start = parsed.offset
+  const end = start + parsed.length
+  if (end > bytes.length) throw new Error('RSA 公钥 DER 数据不完整')
+  return { tag, start, end, next: end }
+}
+const derInteger = (bytes: Uint8Array, part: ReturnType<typeof derPart>) => {
+  if (part.tag !== 0x02 || part.start === part.end) throw new Error('RSA 公钥整数无效')
+  let value = BigInt(0)
+  for (let i = part.start; i < part.end; i++) value = (value << BigInt(8)) | BigInt(bytes[i])
+  return value
+}
+const bytesToBigInt = (bytes: Uint8Array) => {
+  let value = BigInt(0)
+  for (const byte of bytes) value = (value << BigInt(8)) | BigInt(byte)
+  return value
+}
+const decodeBase64 = (value: string) => {
+  const binary = atob(value)
+  return Uint8Array.from(binary, (char) => char.charCodeAt(0))
+}
+function parseRsaPublicKey(pem: string): RsaPublicKey {
+  if (typeof pem !== 'string' || pem.length > 16 * 1024) throw new Error('RSA 公钥无效')
+  const match = pem.match(
+    /-----BEGIN (?:RSA )?PUBLIC KEY-----([\s\S]+?)-----END (?:RSA )?PUBLIC KEY-----/,
+  )
+  if (!match) throw new Error('RSA 公钥格式无效')
+  const der = decodeBase64(match[1].replace(/\s/g, ''))
+  const outer = derPart(der, 0)
+  if (outer.tag !== 0x30 || outer.end !== der.length) throw new Error('RSA 公钥 DER 格式无效')
+  let cursor = outer.start
+  let modulusPart: ReturnType<typeof derPart>
+  let exponentPart: ReturnType<typeof derPart>
+  let integerBytes = der
+  const first = derPart(der, cursor)
+  if (first.tag === 0x30) {
+    const bitString = derPart(der, first.next)
+    if (bitString.tag !== 0x03 || bitString.start >= bitString.end || der[bitString.start] !== 0)
+      throw new Error('RSA 公钥 BIT STRING 无效')
+    const nested = der.subarray(bitString.start + 1, bitString.end)
+    const sequence = derPart(nested, 0)
+    if (sequence.tag !== 0x30 || sequence.end !== nested.length) throw new Error('RSA 公钥主体无效')
+    modulusPart = derPart(nested, sequence.start)
+    exponentPart = derPart(nested, modulusPart.next)
+    integerBytes = nested
+  } else {
+    modulusPart = first
+    exponentPart = derPart(der, modulusPart.next)
+  }
+  const modulus = derInteger(integerBytes, modulusPart)
+  const exponent = derInteger(integerBytes, exponentPart)
+  const size = Math.ceil(modulus.toString(2).length / 8)
+  if (
+    size !== 128 ||
+    exponent < BigInt(3) ||
+    exponent >= modulus ||
+    exponent % BigInt(2) === BigInt(0)
+  )
+    throw new Error('仅支持有效的 1024 位 RSA 公钥')
+  return { modulus, exponent, size }
+}
+function modPow(base: bigint, exponent: bigint, modulus: bigint): bigint {
+  let result = BigInt(1)
+  let current = base % modulus
+  let remaining = exponent
+  while (remaining > BigInt(0)) {
+    if (remaining & BigInt(1)) result = (result * current) % modulus
+    current = (current * current) % modulus
+    remaining >>= BigInt(1)
+  }
+  return result
+}
+function rsaNoPadding(input: any, pem: string): Buffer {
+  const key = parseRsaPublicKey(pem)
+  const data = Buffer.from(input)
+  if (data.length > key.size) throw new Error('RSA 输入超过 128 字节')
+  const padded = Buffer.concat([Buffer.alloc(key.size - data.length), data])
+  const encrypted = modPow(bytesToBigInt(padded), key.exponent, key.modulus)
+  const output = Buffer.alloc(key.size)
+  let value = encrypted
+  for (let index = key.size - 1; index >= 0; index--) {
+    output[index] = Number(value & BigInt(0xff))
+    value >>= BigInt(8)
+  }
+  return output
+}
 const lx = {
   EVENT_NAMES: { request: 'request', inited: 'inited', updateAlert: 'updateAlert' },
   env: 'desktop',
@@ -73,9 +172,7 @@ const lx = {
         })
         return fromWords(result.ciphertext)
       },
-      rsaEncrypt: () => {
-        throw new Error('此版本尚不支持 RSA_NO_PADDING，请使用不依赖此 API 的音源')
-      },
+      rsaEncrypt: rsaNoPadding,
     },
     zlib: {
       inflate: async (data: any) => Buffer.from(inflate(Buffer.from(data))),

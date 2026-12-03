@@ -15,6 +15,9 @@ vi.mock('../../src/features/player/store', () => ({
   playTracks: vi.fn(),
   currentTrack: () => null,
   formatTime: (n: number) => String(n),
+  setOnlineResolver: vi.fn(),
+  setMetadataResolvers: vi.fn(),
+  invalidateSourcePlayback: vi.fn(),
 }))
 const kwList = {
   code: 200,

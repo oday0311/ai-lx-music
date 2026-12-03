@@ -12,7 +12,8 @@
     "test": "vitest run",
     "tauri": "tauri",
     "format": "prettier --write src tests *.json *.ts",
-    "format:check": "prettier --check src tests *.json *.ts"
+    "format:check": "prettier --check src tests *.json *.ts",
+    "pack:mac": "tauri build --bundles app,dmg --ci"
   },
   "dependencies": {
     "@tauri-apps/api": "^2",

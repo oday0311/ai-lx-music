@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { reactive } from 'vue'
+import { invoke } from '@tauri-apps/api/core'
 vi.mock('../../src/features/sources/source.worker?worker&url', () => ({ default: '/worker.js' }))
 vi.mock('@tauri-apps/api/core', () => ({
   convertFileSrc: () => 'source-sandbox://localhost/index.html',
@@ -61,6 +62,130 @@ it('initializes only from the sandbox window and resolves a request', async () =
     }),
   )
   await expect(pending).resolves.toBe('https://example.com/a.mp3')
+})
+
+it('normalizes binary request bodies for the host transport', async () => {
+  const runtime = new SourceRuntime()
+  runtimes.push(runtime)
+  const { frame, start, init } = await boot(runtime)
+  init.catch(() => {})
+  const before = vi.mocked(invoke).mock.calls.length
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      source: frame.contentWindow,
+      data: {
+        token: start.token,
+        message: {
+          kind: 'http',
+          id: 'binary-body',
+          url: 'https://example.com/sign',
+          options: { method: 'POST', timeout: 1500, body: new Uint8Array([0, 255, 128]) },
+        },
+      },
+    }),
+  )
+  await vi.waitFor(() => expect(vi.mocked(invoke).mock.calls.length).toBeGreaterThan(before))
+  const call = vi.mocked(invoke).mock.calls.at(-1)!
+  expect(call[0]).toBe('http_request')
+  expect(call[1]).toMatchObject({
+    request: { method: 'POST', bodyBase64: 'AP+A', timeoutMs: 1500 },
+  })
+})
+
+it('rejects request timeout outside the host bounds before invocation', async () => {
+  const runtime = new SourceRuntime()
+  runtimes.push(runtime)
+  const { frame, start, init, post } = await boot(runtime)
+  init.catch(() => {})
+  const before = vi.mocked(invoke).mock.calls.length
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      source: frame.contentWindow,
+      data: {
+        token: start.token,
+        message: {
+          kind: 'http',
+          id: 'bad-timeout',
+          url: 'https://example.com/sign',
+          options: { timeout: 999 },
+        },
+      },
+    }),
+  )
+  await vi.waitFor(() =>
+    expect(post.mock.calls.at(-1)![0] as any).toMatchObject({
+      message: { kind: 'http-response', id: 'bad-timeout' },
+    }),
+  )
+  expect(vi.mocked(invoke).mock.calls.length).toBe(before)
+})
+
+it('encodes multipart fields and files without accepting conflicting bodies', async () => {
+  const runtime = new SourceRuntime()
+  runtimes.push(runtime)
+  const { frame, start, init } = await boot(runtime)
+  init.catch(() => {})
+  const before = vi.mocked(invoke).mock.calls.length
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      source: frame.contentWindow,
+      data: {
+        token: start.token,
+        message: {
+          kind: 'http',
+          id: 'multipart-body',
+          url: 'https://example.com/upload',
+          options: {
+            method: 'POST',
+            formData: [
+              { name: 'title', value: 'hello' },
+              {
+                name: 'payload',
+                filename: 'data.bin',
+                contentType: 'application/octet-stream',
+                value: new Uint8Array([1, 2, 3]),
+              },
+            ],
+          },
+        },
+      },
+    }),
+  )
+  await vi.waitFor(() => expect(vi.mocked(invoke).mock.calls.length).toBeGreaterThan(before))
+  const request = vi.mocked(invoke).mock.calls.at(-1)![1] as any
+  expect(request.request.bodyBase64).toEqual(expect.any(String))
+  expect(request.request.timeoutMs).toBe(20_000)
+  expect(request.request.headers['Content-Type']).toMatch(/^multipart\/form-data; boundary=/)
+  const decodedBytes = Uint8Array.from(atob(request.request.bodyBase64), (char) =>
+    char.charCodeAt(0),
+  )
+  const decoded = new TextDecoder().decode(decodedBytes)
+  expect(decoded).toContain('name="title"')
+  expect(decoded).toContain('hello')
+  expect(decoded).toContain('filename="data.bin"')
+  expect(
+    decodedBytes.some(
+      (_, index) =>
+        decodedBytes[index] === 1 && decodedBytes[index + 1] === 2 && decodedBytes[index + 2] === 3,
+    ),
+  ).toBe(true)
+
+  window.dispatchEvent(
+    new MessageEvent('message', {
+      source: frame.contentWindow,
+      data: {
+        token: start.token,
+        message: {
+          kind: 'http',
+          id: 'conflict',
+          url: 'https://example.com/upload',
+          options: { body: 'text', bodyBase64: 'AP+A' },
+        },
+      },
+    }),
+  )
+  await vi.waitFor(() => expect(frame.contentWindow).toBeTruthy())
+  expect(vi.mocked(invoke).mock.calls.at(-1)![1]).toEqual(request)
 })
 it('rejects initialization timeout and removes the sandbox', async () => {
   vi.useFakeTimers()

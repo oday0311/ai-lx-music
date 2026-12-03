@@ -57,6 +57,9 @@ onBeforeUnmount(() => {
     >
       <option value="kw">酷我音乐</option>
       <option value="kg">酷狗音乐</option>
+      <option value="tx">QQ 音乐</option>
+      <option value="wy">网易云音乐</option>
+      <option value="mg">咪咕音乐</option>
     </select>
     <p v-if="boards.loading" role="status">正在加载榜单目录…</p>
     <p v-else-if="boards.error" role="alert">

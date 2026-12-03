@@ -53,6 +53,8 @@ impl MediaProxy {
             method: "GET".into(),
             headers: HashMap::from([("Range".into(), "bytes=0-0".into())]),
             body: None,
+            body_base64: None,
+            timeout_ms: None,
         };
         let probe = tokio::time::timeout(
             Duration::from_secs(20),
@@ -116,10 +118,12 @@ async fn stream(
         method: "GET".into(),
         headers: upstream_headers,
         body: None,
+        body_base64: None,
+        timeout_ms: None,
     };
     let response = match tokio::time::timeout(
         Duration::from_secs(20),
-        network::open_response(request, false, &entry.hosts),
+        network::open_stream_response(request, &entry.hosts),
     )
     .await
     {
