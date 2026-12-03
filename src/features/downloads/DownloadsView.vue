@@ -29,7 +29,9 @@ const ordered = computed(() => [...downloads.tasks].reverse())
         <div class="download-status">
           <span v-if="task.status === 'downloading'">下载中 {{ percent(task) }}%</span>
           <span v-else-if="task.status === 'completed'">已完成</span>
-          <span v-else-if="task.status === 'interrupted'">已中断</span>
+          <span v-else-if="task.status === 'interrupted'"
+            >已中断<span v-if="task.error">：{{ task.error }}</span></span
+          >
           <span v-else-if="task.status === 'cancelled'">已取消</span>
           <span v-else-if="task.status === 'failed'">失败：{{ task.error }}</span>
           <span v-else>等待中</span>

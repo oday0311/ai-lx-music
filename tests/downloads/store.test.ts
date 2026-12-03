@@ -13,7 +13,17 @@ vi.mock('../../src/platform/desktop', () => ({
   loadDownloads: vi.fn(async () => []),
 }))
 vi.mock('@tauri-apps/api/core', () => ({ isTauri: () => true }))
-vi.mock('@tauri-apps/api/event', () => ({ listen: vi.fn(async () => vi.fn()) }))
+const handlers = new Map<string, (event: { payload: string }) => void>()
+const requestedHosts: string[] = []
+vi.mock('@tauri-apps/api/event', () => ({
+  listen: vi.fn(async (name: string, handler: (event: { payload: string }) => void) => {
+    handlers.set(name, handler)
+    return () => handlers.delete(name)
+  }),
+}))
+vi.mock('../../src/features/sources/runtime', () => ({
+  sourceRuntime: { onHostApproval: (host: string) => requestedHosts.push(host) },
+}))
 
 const track: Track = {
   id: 'kw:1',
@@ -24,7 +34,10 @@ const track: Track = {
   album: '',
   duration: 0,
 }
-afterEach(() => vi.clearAllMocks())
+afterEach(() => {
+  vi.clearAllMocks()
+  requestedHosts.length = 0
+})
 
 it('starts a download with the resolved online URL', async () => {
   const { downloadTrack } = await import('../../src/features/downloads/store')
@@ -49,4 +62,23 @@ it('forwards interrupted-task resume actions to the native manager', async () =>
   const { resumeDownload: resume } = await import('../../src/features/downloads/store')
   await resume('download:interrupted')
   expect(resumeDownload).toHaveBeenCalledWith('download:interrupted')
+})
+
+it('surfaces native download host requests through the existing explicit approval flow', async () => {
+  const { initDownloads } = await import('../../src/features/downloads/store')
+  await initDownloads()
+  const handler = handlers.get('download-host-approval')
+  expect(handler).toBeDefined()
+  handler!({ payload: 'car-er.kuwo.cn' })
+  expect(requestedHosts).toEqual(['car-er.kuwo.cn'])
+})
+
+it('routes a first-download preflight host rejection into explicit approval and an actionable error', async () => {
+  const { downloadTrack, downloads } = await import('../../src/features/downloads/store')
+  startDownload.mockRejectedValueOnce({ code: 'FAKE_IP_HOST', message: 'car-bj.kuwo.cn' })
+  await expect(downloadTrack(track, 'https://car-bj.kuwo.cn/song')).rejects.toThrow(
+    '请到设置授权 car-bj.kuwo.cn 后重试下载',
+  )
+  expect(requestedHosts).toEqual(['car-bj.kuwo.cn'])
+  expect(downloads.error).toBe('请到设置授权 car-bj.kuwo.cn 后重试下载')
 })

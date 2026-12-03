@@ -84,7 +84,18 @@ function platformRows(
   if (source === 'wy')
     return rows(operation === 'playlists' ? data.playlists : (data.list ?? data.playlists))
   const content = data.data?.contents ?? data.data?.contentItemList?.[1]?.itemList
-  return rows(operation === 'playlists' ? content : (data.list ?? content))
+  if (operation === 'playlists') {
+    const collect = (items: any[]): any[] =>
+      items.flatMap((item) =>
+        Array.isArray(item.contents)
+          ? collect(item.contents)
+          : item.resType === undefined || String(item.resType) === '2021'
+            ? [item]
+            : [],
+      )
+    return collect(rows(content))
+  }
+  return rows(data.list ?? content)
 }
 const stable = (v: unknown) =>
   v !== null && v !== undefined && String(v) !== '' && String(v) !== '0' ? String(v) : ''
@@ -106,7 +117,9 @@ export function normalizeItems(
   } else list = platformRows(source, operation, d)
   const seen = new Set<string>()
   const items: DiscoveryItem[] = []
-  for (const row of list) {
+  const visible =
+    source === 'mg' && operation === 'playlists' ? list.slice((page - 1) * 20, page * 20) : list
+  for (const row of visible) {
     if (
       source === 'kw' &&
       (operation === 'playlists' ? String(row.digest) !== '8' : String(row.source) !== '1')
@@ -163,7 +176,7 @@ export function normalizeItems(
     hasMore:
       page < 1000 &&
       operation === 'playlists' &&
-      list.length >= 20 &&
+      (source === 'mg' ? list.length > page * 20 : list.length >= 20) &&
       (total === undefined || page * 20 < total),
   }
 }
@@ -190,9 +203,9 @@ function platformTypes(
   if (source === 'tx') {
     const file = row.file ?? row
     return [
-      ['128k', file.size_128mp3, file.media_mid],
-      ['320k', file.size_320mp3, file.media_mid],
-      ['flac', file.size_flac, file.media_mid],
+      ['128k', file.size_128mp3 ?? file.size128, file.media_mid ?? file.strMediaMid],
+      ['320k', file.size_320mp3 ?? file.size320, file.media_mid ?? file.strMediaMid],
+      ['flac', file.size_flac ?? file.sizeflac, file.media_mid ?? file.strMediaMid],
       ['flac24bit', file.size_hires, file.media_mid],
     ]
       .filter(([, size]) => Number(size) > 0)
@@ -248,8 +261,10 @@ export function normalizeTracks(
     total = number(d.total ?? d.num)
   } else if (source === 'tx') {
     check(d, source)
-    songs = rows(d.songlist ?? d.cdlist?.[0]?.songlist ?? d.data?.songlist)
-    meta = d.cdlist?.[0] ?? d.topinfo ?? d
+    songs = rows(d.songlist ?? d.cdlist?.[0]?.songlist ?? d.data?.songlist).map(
+      (row: any) => row.data ?? row,
+    )
+    meta = d.dirinfo ?? d.cdlist?.[0] ?? d.topinfo ?? d
     total = number(d.total_song_num ?? d.cdlist?.[0]?.songnum ?? d.data?.total)
   } else if (source === 'wy') {
     check(d, source)
@@ -267,6 +282,12 @@ export function normalizeTracks(
     meta = d.info?.data ?? songPayload.data ?? songPayload.columnInfo ?? songPayload
     total = number(meta.totalCount ?? songPayload.total)
   }
+  const completeResponse = source === 'wy' || (source === 'mg' && operation === 'board')
+  const returnedCount = songs.length
+  if (completeResponse) {
+    total ??= returnedCount
+    songs = songs.slice((page - 1) * 30, page * 30)
+  }
   const tracks: Track[] = []
   const seen = new Set<string>()
   for (const row of songs) {
@@ -276,7 +297,7 @@ export function normalizeTracks(
         : source === 'kg'
           ? stable(row.audio_id) || row.hash
           : source === 'tx'
-            ? (row.mid ?? row.id)
+            ? (row.mid ?? row.songmid ?? row.id ?? row.songid)
             : source === 'wy'
               ? row.id
               : (row.copyrightId ?? row.songId ?? row.id),
@@ -292,7 +313,7 @@ export function normalizeTracks(
           ? decode(row.songname).trim() ||
             (sep >= 0 ? filename.slice(sep + 3).trim() : filename.trim()) ||
             '未知歌曲'
-          : decode(row.title ?? row.name ?? row.songName).trim() || '未知歌曲'
+          : decode(row.title ?? row.songname ?? row.name ?? row.songName).trim() || '未知歌曲'
     const singer =
       source === 'kw'
         ? decode(row.artist)
@@ -303,8 +324,8 @@ export function normalizeTracks(
                   .filter(Boolean)
                   .join('、')
               : '') || (sep >= 0 ? filename.slice(0, sep).trim() : '')
-          : Array.isArray(row.singer ?? row.ar ?? row.singerList)
-            ? (row.singer ?? row.ar ?? row.singerList)
+          : Array.isArray(row.singer ?? row.ar ?? row.artists ?? row.singerList)
+            ? (row.singer ?? row.ar ?? row.artists ?? row.singerList)
                 .map((s: any) => decode(s.name ?? s))
                 .join('、')
             : decode(row.singer ?? row.artist ?? row.singerName ?? '')
@@ -313,10 +334,12 @@ export function normalizeTracks(
         source === 'kw'
           ? (row.song_duration ?? row.duration)
           : source === 'wy'
-            ? Number(row.dt ?? 0) / 1000
+            ? Number(row.dt ?? row.duration ?? 0) / 1000
             : (row.duration ?? row.interval),
       ) ?? 0
-    const album = decode(row.album?.name ?? row.album ?? row.album_name ?? row.remark)
+    const album = decode(
+      row.album?.name ?? row.album ?? row.albumname ?? row.album_name ?? row.remark,
+    )
     const types =
       source === 'kg'
         ? ['128k', '320k', 'flac', 'flac24bit']
@@ -337,8 +360,10 @@ export function normalizeTracks(
         name,
         singer,
         source,
-        songmid: source === 'kw' ? id : source === 'kg' ? row.audio_id : id,
-        albumId: row.albumid ?? row.album_id ?? row.al?.id ?? row.albumId,
+        songmid:
+          source === 'kg' ? row.audio_id : source === 'mg' ? (row.songId ?? row.id ?? id) : id,
+        copyrightId: source === 'mg' ? row.copyrightId : undefined,
+        albumId: row.albumid ?? row.album_id ?? row.al?.id ?? row.album?.id ?? row.albumId,
         albumName: album,
         interval: `${Math.floor(duration / 60)}:${String(Math.floor(duration % 60)).padStart(2, '0')}`,
         hash: row.hash ?? row.file?.media_mid,
@@ -353,15 +378,24 @@ export function normalizeTracks(
     id: '',
     name: decode(meta.title ?? meta.name ?? meta.specialname ?? meta.rankname) || '歌曲列表',
     description: description(
-      typeof meta.info === 'string' ? meta.info : typeof meta.intro === 'string' ? meta.intro : '',
+      meta.desc ??
+        meta.description ??
+        (typeof meta.info === 'string'
+          ? meta.info
+          : typeof meta.intro === 'string'
+            ? meta.intro
+            : ''),
     ),
-    author: decode(meta.uname ?? meta.nickname),
+    author: decode(meta.host_nick ?? meta.creator?.nickname ?? meta.uname ?? meta.nickname),
     artwork: safeArtwork(meta.pic ?? meta.imgurl ?? meta.img),
     tracks,
     page,
     limit: 30,
     total,
-    hasMore: page < 1000 && songs.length >= 30 && (total === undefined || page * 30 < total),
+    hasMore:
+      page < 1000 &&
+      (completeResponse ? page * 30 < returnedCount : songs.length >= 30) &&
+      (total === undefined || page * 30 < total),
   }
 }
 export async function discoveryRequest(

@@ -138,3 +138,23 @@ it.each<['tx' | 'wy' | 'mg', unknown]>([
 ])('rejects malformed %s response', (source, raw) => {
   expect(() => normalizeSearch(source, raw, 1)).toThrow()
 })
+
+it('passes distinct Migu source identifiers from search to the LX script', () => {
+  const page = normalizeSearch(
+    'mg',
+    {
+      code: '000000',
+      songResultData: {
+        totalCount: 1,
+        resultList: [
+          [{ songId: '1000006265', copyrightId: '6005751NC91', name: '歌', singerList: [] }],
+        ],
+      },
+    },
+    1,
+  )
+  expect(page.tracks[0].sourceData).toMatchObject({
+    songmid: '1000006265',
+    copyrightId: '6005751NC91',
+  })
+})

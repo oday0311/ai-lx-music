@@ -320,3 +320,160 @@ it('normalizes Migu playlist and board payloads', () => {
   )
   expect(songs.tracks[0]).toMatchObject({ sourceId: 'mg-1', name: 'MG Song', singer: 'Singer' })
 })
+
+it('keeps QQ current playlist metadata and song count', () => {
+  const page = normalizeTracks(
+    'tx',
+    'playlist',
+    {
+      dirinfo: {
+        title: '真实歌单',
+        host_nick: '创建者',
+        desc: '介绍',
+        picurl: 'https://y.gtimg.cn/a.jpg',
+      },
+      total_song_num: 389,
+      songlist: [
+        {
+          mid: 'abc',
+          title: '歌曲',
+          singer: [{ name: '歌手' }],
+          album: { name: '专辑' },
+          interval: 120,
+        },
+      ],
+    },
+    2,
+  )
+  expect(page).toMatchObject({
+    name: '真实歌单',
+    author: '创建者',
+    description: '介绍',
+    total: 389,
+    page: 2,
+  })
+})
+
+it('extracts only Migu playlists from nested recommendation columns and paginates locally', () => {
+  const contents = Array.from({ length: 25 }, (_, i) => ({
+    resId: String(i + 1),
+    resType: '2021',
+    txt: `歌单${i + 1}`,
+  }))
+  const raw = {
+    data: {
+      contents: [
+        {
+          columnId: '1',
+          contents: [{ contents: [{ resId: '999', resType: '2006', txt: '标题' }, ...contents] }],
+        },
+      ],
+    },
+  }
+  const first = normalizeItems('mg', 'playlists', raw, 1)
+  const second = normalizeItems('mg', 'playlists', raw, 2)
+  expect(first.items).toHaveLength(20)
+  expect(first.hasMore).toBe(true)
+  expect(second.items.map((i) => i.id)).toEqual(['21', '22', '23', '24', '25'])
+  expect(second.hasMore).toBe(false)
+})
+it('paginates complete NetEase and Migu board responses without repeating songs', () => {
+  const tracks = Array.from({ length: 65 }, (_, i) => ({ id: i + 1, name: `歌曲${i + 1}` }))
+  for (const [source, raw] of [
+    ['wy', { result: { tracks, trackCount: 65 } }],
+    ['mg', { columnInfo: { contents: tracks.map((objectInfo) => ({ objectInfo })) } }],
+  ] as const) {
+    const first = normalizeTracks(source, 'board', raw, 1)
+    const second = normalizeTracks(source, 'board', raw, 2)
+    const last = normalizeTracks(source, 'board', raw, 3)
+    expect(first.tracks).toHaveLength(30)
+    expect(second.tracks[0].sourceId).toBe('31')
+    expect(last.tracks).toHaveLength(5)
+    expect(last.hasMore).toBe(false)
+  }
+})
+
+it('maps real QQ legacy board song wrappers into playable source data', () => {
+  const result = normalizeTracks(
+    'tx',
+    'board',
+    {
+      songlist: [
+        {
+          data: {
+            songmid: '0008rnAh3oSbcW',
+            songid: 101834242,
+            songname: '恋爱的条件',
+            singer: [{ name: 'BESTie' }],
+            albumname: 'Love Options',
+            albumid: 443106,
+            interval: 194,
+            size128: 3106542,
+            strMediaMid: '0019zbpu0R3ppO',
+          },
+        },
+      ],
+      total_song_num: 300,
+    },
+    1,
+  )
+  expect(result.tracks).toHaveLength(1)
+  expect(result.tracks[0]).toMatchObject({
+    name: '恋爱的条件',
+    singer: 'BESTie',
+    album: 'Love Options',
+    sourceId: '0008rnAh3oSbcW',
+    sourceData: { songmid: '0008rnAh3oSbcW', albumId: 443106, types: [{ type: '128k' }] },
+  })
+})
+it('preserves artists and millisecond duration from NetEase legacy details', () => {
+  const result = normalizeTracks(
+    'wy',
+    'playlist',
+    {
+      result: {
+        tracks: [
+          {
+            id: 1,
+            name: '歌',
+            artists: [{ name: '歌手' }],
+            duration: 194000,
+            album: { id: 2, name: '专辑' },
+          },
+        ],
+      },
+    },
+    1,
+  )
+  expect(result.tracks[0]).toMatchObject({
+    singer: '歌手',
+    duration: 194,
+    sourceData: { albumId: 2 },
+  })
+})
+
+it('preserves distinct Migu songId and copyrightId required by real LX sources', () => {
+  const result = normalizeTracks(
+    'mg',
+    'board',
+    {
+      columnInfo: {
+        contents: [
+          {
+            objectInfo: {
+              copyrightId: '6005751NC91',
+              songId: '1000006265',
+              songName: '当你孤单你会想起谁',
+              singer: '张栋梁',
+            },
+          },
+        ],
+      },
+    },
+    1,
+  )
+  expect(result.tracks[0].sourceData).toMatchObject({
+    songmid: '1000006265',
+    copyrightId: '6005751NC91',
+  })
+})

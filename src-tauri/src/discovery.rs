@@ -33,13 +33,18 @@ fn urls(source: &str, operation: &str, id: &str, sort: &str, page: u32) -> Resul
             url.query_pairs_mut().append_pair("format", "json").append_pair("data", &payload.to_string());
             vec![url.to_string()]
         }
-        ("tx", "playlist") => vec![format!("https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid={id}&loginUin=0&hostUin=0&format=json&inCharset=utf8&outCharset=utf-8&notice=0&platform=yqq.json&needNewCode=0")],
+        ("tx", "playlist") => {
+            let payload = serde_json::json!({"comm":{"cv":4747474,"ct":24,"format":"json","uin":0},"req_1":{"module":"music.srfDissInfo.aiDissInfo","method":"uniform_get_Dissinfo","param":{"disstid":id.parse::<u64>().map_err(|e| AppError::new("VALIDATION",e))?,"userinfo":1,"tag":1,"orderlist":1,"song_begin":(page_num-1)*30,"song_num":30,"onlysonglist":0,"enc_host_uin":""}}});
+            let mut url = Url::parse("https://u.y.qq.com/cgi-bin/musicu.fcg").unwrap();
+            url.query_pairs_mut().append_pair("format","json").append_pair("data",&payload.to_string());
+            vec![url.to_string()]
+        }
         ("tx", "boards") => vec!["https://c.y.qq.com/v8/fcg-bin/fcg_myqq_toplist.fcg?g_tk=1928093487&inCharset=utf-8&outCharset=utf-8&notice=0&format=json&uin=0&needNewCode=1&platform=h5".into()],
         ("tx", "board") => vec![format!("https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg?topid={id}&page={}&num=30&song_begin={}&song_num=30&format=json", page, (page_num - 1) * 30)],
         ("wy", "playlists") => vec![format!("https://music.163.com/api/playlist/list?cat=%E5%85%A8%E9%83%A8&order={}&limit=30&offset={}", if sort == "hot" { "hot" } else { "new" }, (page_num - 1) * 30)],
-        ("wy", "playlist") | ("wy", "board") => vec![format!("https://music.163.com/api/playlist/detail?id={id}&limit=1000&offset={}", (page_num - 1) * 1000)],
+        ("wy", "playlist") | ("wy", "board") => vec![format!("https://music.163.com/api/playlist/detail?id={id}&limit=1000&offset={}", 0)],
         ("mg", "playlists") => vec![format!("https://app.c.nf.migu.cn/pc/bmw/page-data/playlist-square-recommend/v1.0?templateVersion=2&pageNo={page}")],
-        ("mg", "playlist") => vec![format!("https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0?pageNo={page}&pageSize=50&playlistId={id}"), format!("https://c.musicapp.migu.cn/MIGUM3.0/resource/playlist/v2.0?playlistId={id}")],
+        ("mg", "playlist") => vec![format!("https://app.c.nf.migu.cn/MIGUM3.0/resource/playlist/song/v2.0?pageNo={page}&pageSize=30&playlistId={id}"), format!("https://c.musicapp.migu.cn/MIGUM3.0/resource/playlist/v2.0?playlistId={id}")],
         ("mg", "board") => vec![format!("https://app.c.nf.migu.cn/MIGUM2.0/v1.0/content/querycontentbyId.do?columnId={id}&needAll=0")],
         _ => unreachable!(),
     };
@@ -86,6 +91,15 @@ pub async fn request(
     } else {
         crate::network::fetch_builtin_json(urls[0].as_str()).await?
     };
+    if source == "tx" && operation == "playlist" {
+        if songs["code"] != 0
+            || songs["req_1"]["code"] != 0
+            || !songs["req_1"]["data"]["songlist"].is_array()
+        {
+            return Err(AppError::new("PLATFORM", "QQ 歌单访问受限或返回错误"));
+        }
+        return Ok(songs["req_1"]["data"].clone());
+    }
     if urls.len() == 2 {
         let info = crate::network::fetch_builtin_json(urls[1].as_str()).await?;
         Ok(serde_json::json!({"songs": songs, "info": info}))
@@ -97,6 +111,22 @@ pub async fn request(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn qq_playlist_requests_the_selected_page_through_current_api() {
+        let urls = urls("tx", "playlist", "9466230618", "recommend", 2).unwrap();
+        assert_eq!(urls[0].host_str(), Some("u.y.qq.com"));
+        let data = urls[0]
+            .query_pairs()
+            .find(|(key, _)| key == "data")
+            .unwrap()
+            .1
+            .into_owned();
+        let payload: serde_json::Value = serde_json::from_str(&data).unwrap();
+        assert_eq!(payload["req_1"]["param"]["song_begin"], 30);
+        assert_eq!(payload["req_1"]["param"]["song_num"], 30);
+        assert_eq!(payload["req_1"]["param"]["disstid"], 9466230618_u64);
+    }
+
     #[test]
     fn rejects_invalid_requests() {
         for (source, op, id, sort, page) in [
@@ -188,12 +218,7 @@ mod tests {
     fn fixed_urls_for_migrated_platforms() {
         for (source, operation, host, path) in [
             ("tx", "playlists", "u.y.qq.com", "/cgi-bin/musicu.fcg"),
-            (
-                "tx",
-                "playlist",
-                "c.y.qq.com",
-                "/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg",
-            ),
+            ("tx", "playlist", "u.y.qq.com", "/cgi-bin/musicu.fcg"),
             (
                 "tx",
                 "boards",
@@ -359,7 +384,7 @@ mod live_tests {
                 "tx" => [
                     lists.pointer("/playlist/data/FeedRsp/List"),
                     boards.pointer("/data/topList"),
-                    playlist.pointer("/cdlist/0/songlist"),
+                    playlist.get("songlist"),
                     board.pointer("/songlist"),
                 ],
                 "wy" => [

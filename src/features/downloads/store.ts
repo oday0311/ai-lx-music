@@ -1,7 +1,8 @@
 import { reactive } from 'vue'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { isTauri } from '@tauri-apps/api/core'
-import type { Track } from '../../domain/music'
+import { errorMessage, type Track } from '../../domain/music'
+import { sourceRuntime } from '../sources/runtime'
 import {
   cancelDownload as cancelNative,
   resumeDownload as resumeNative,
@@ -16,10 +17,15 @@ export const downloads = reactive<{ tasks: DownloadTask[]; error: string }>({
   error: '',
 })
 let stopListening: UnlistenFn | null = null
+let stopHostListening: UnlistenFn | null = null
 export async function initDownloads() {
   if (!isTauri()) return
   downloads.tasks = await loadDownloads()
   stopListening?.()
+  stopHostListening?.()
+  stopHostListening = await listen<string>('download-host-approval', (event) =>
+    sourceRuntime.onHostApproval(event.payload),
+  )
   stopListening = await listen<DownloadTask>('download-updated', (event) => {
     const index = downloads.tasks.findIndex((task) => task.id === event.payload.id)
     if (index < 0) downloads.tasks.push(event.payload)
@@ -32,7 +38,18 @@ export async function downloadTrack(track: Track, url: string) {
     await startDownload(id, track, url)
     downloads.error = ''
   } catch (error) {
-    downloads.error = error instanceof Error ? error.message : String(error)
+    if (
+      error &&
+      typeof error === 'object' &&
+      'code' in error &&
+      error.code === 'FAKE_IP_HOST' &&
+      'message' in error &&
+      typeof error.message === 'string'
+    ) {
+      sourceRuntime.onHostApproval(error.message)
+      downloads.error = `请到设置授权 ${error.message} 后重试下载`
+    } else downloads.error = errorMessage(error)
+    throw new Error(downloads.error)
   }
 }
 export async function cancelDownload(id: string) {

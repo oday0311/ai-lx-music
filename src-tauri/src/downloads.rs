@@ -4,6 +4,29 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn pending_host_approval_preserves_partial_file_and_allows_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial.part");
+        fs::write(&path, b"already downloaded").unwrap();
+        let mut task =
+            DownloadTask::queued("id", "https://car-er.kuwo.cn/music.flac", "/tmp/music.flac");
+        task.temp_path = Some(path.to_string_lossy().into());
+        let host = fail_task(&mut task, AppError::new("FAKE_IP_HOST", "car-er.kuwo.cn"));
+        assert_eq!(host.as_deref(), Some("car-er.kuwo.cn"));
+        assert_eq!(task.status, "interrupted");
+        assert_eq!(fs::read(&path).unwrap(), b"already downloaded");
+    }
+
+    #[test]
+    fn detects_actual_download_container_instead_of_assuming_mp3() {
+        assert_eq!(audio_extension(b"\0\0\0 ftypmp42\0\0\0\0").unwrap(), "m4a");
+        assert_eq!(audio_extension(b"fLaCsample").unwrap(), "flac");
+        assert_eq!(audio_extension(b"ID3sample").unwrap(), "mp3");
+        assert_eq!(audio_extension(&[0xff, 0xf1, 0x50, 0x80]).unwrap(), "aac");
+        assert!(audio_extension(b"<html>not music</html>").is_err());
+    }
+
+    #[test]
     fn recovers_inflight_tasks_as_interrupted() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("downloads.json");
@@ -238,6 +261,65 @@ fn resume_offset(path: &Path) -> Result<u64> {
         .map(|metadata| metadata.len())
         .map_err(|e| AppError::new("FILE", e))
 }
+fn audio_extension(bytes: &[u8]) -> Result<&'static str> {
+    if bytes.starts_with(b"fLaC") {
+        return Ok("flac");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        return Ok("m4a");
+    }
+    if bytes.starts_with(b"OggS") {
+        return Ok("ogg");
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE" {
+        return Ok("wav");
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] & 0xf6 == 0xf0 {
+        return Ok("aac");
+    }
+    if bytes.starts_with(b"ID3")
+        || (bytes.len() >= 2 && bytes[0] == 0xff && bytes[1] & 0xe0 == 0xe0)
+    {
+        return Ok("mp3");
+    }
+    Err(AppError::new("FORMAT", "下载地址未返回受支持的音频文件"))
+}
+async fn probe_extension(
+    url: &str,
+    approved: &std::collections::HashSet<String>,
+) -> Result<&'static str> {
+    let mut response = network::open_response(
+        HttpRequest {
+            url: url.into(),
+            method: "GET".into(),
+            headers: HashMap::from([("Range".into(), "bytes=0-31".into())]),
+            body: None,
+            body_base64: None,
+            timeout_ms: None,
+        },
+        false,
+        approved,
+    )
+    .await?;
+    if !response.status().is_success() {
+        return Err(AppError::new(
+            "HTTP",
+            format!("音频检查返回 HTTP {}", response.status()),
+        ));
+    }
+    let mut bytes = Vec::new();
+    while bytes.len() < 32 {
+        let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| AppError::new("NETWORK", e))?
+        else {
+            break;
+        };
+        bytes.extend_from_slice(&chunk[..chunk.len().min(32 - bytes.len())]);
+    }
+    audio_extension(&bytes)
+}
 fn publish_download(temp: &Path, destination: &Path) -> Result<()> {
     fs::hard_link(temp, destination).map_err(|e| AppError::new("FILE", e))?;
     let _ = fs::remove_file(temp);
@@ -318,12 +400,51 @@ fn update(state: &DownloadState, task: &DownloadTask) -> Result<()> {
     drop(tasks);
     persist(state)
 }
+fn fail_task(task: &mut DownloadTask, error: AppError) -> Option<String> {
+    if error.code == "FAKE_IP_HOST" {
+        task.status = "interrupted".into();
+        task.error = Some(format!("请到设置授权 {} 后继续下载", error.message));
+        return Some(error.message);
+    }
+    if let Some(path) = &task.temp_path {
+        let _ = fs::remove_file(path);
+    }
+    task.status = if error.code == "CANCELLED" {
+        "cancelled".into()
+    } else {
+        "failed".into()
+    };
+    task.error = Some(error.message);
+    None
+}
+
 async fn run_download(
     app: AppHandle,
+    state: Arc<DownloadState>,
+    task: DownloadTask,
+    cancel: oneshot::Receiver<()>,
+    approved_hosts: std::collections::HashSet<String>,
+) {
+    let progress_app = app.clone();
+    transfer_download(
+        state,
+        task,
+        cancel,
+        approved_hosts,
+        move |task| emit(&progress_app, task),
+        move |host| {
+            let _ = app.emit("download-host-approval", host);
+        },
+    )
+    .await;
+}
+async fn transfer_download(
     state: Arc<DownloadState>,
     mut task: DownloadTask,
     cancel: oneshot::Receiver<()>,
     approved_hosts: std::collections::HashSet<String>,
+    progress: impl Fn(&DownloadTask),
+    host_approval: impl Fn(String),
 ) {
     let result: Result<()> = async {
         tokio::pin!(cancel);
@@ -339,7 +460,7 @@ async fn run_download(
         };
         task.status = "downloading".into();
         update(&state, &task)?;
-        emit(&app, &task);
+        progress(&task);
         let offset = resume_offset(&temp)?;
         task.downloaded = offset;
         let mut headers = HashMap::new();
@@ -384,29 +505,23 @@ async fn run_download(
                 .map_err(|e| AppError::new("FILE", e))?;
             task.downloaded += chunk.len() as u64;
             update(&state, &task)?;
-            emit(&app, &task);
+            progress(&task);
         }
         file.sync_all().map_err(|e| AppError::new("FILE", e))?;
         publish_download(&temp, &destination)?;
         task.temp_path = None;
         task.status = "completed".into();
         update(&state, &task)?;
-        emit(&app, &task);
+        progress(&task);
         Ok(())
     }
     .await;
     if let Err(error) = result {
-        if let Some(path) = &task.temp_path {
-            let _ = fs::remove_file(path);
+        if let Some(host) = fail_task(&mut task, error) {
+            host_approval(host);
         }
-        task.status = if error.code == "CANCELLED" {
-            "cancelled".into()
-        } else {
-            "failed".into()
-        };
-        task.error = Some(error.message);
         let _ = update(&state, &task);
-        emit(&app, &task);
+        progress(&task);
     }
     let _ = state.cancels.lock().map(|mut map| map.remove(&task.id));
 }
@@ -446,7 +561,13 @@ pub async fn start_download(
     {
         return Err(AppError::new("URL", "仅支持公开 HTTP/HTTPS 下载地址"));
     }
-    let name = format!("{} - {}.mp3", track.singer, track.name)
+    let approved = hosts
+        .0
+        .lock()
+        .map_err(|e| AppError::new("LOCK", e))?
+        .clone();
+    let extension = probe_extension(&url, &approved).await?;
+    let name = format!("{} - {}.{extension}", track.singer, track.name)
         .chars()
         .filter(|c| !['/', '\\', ':', '*', '?', '"', '<', '>', '|'].contains(c))
         .collect::<String>();
@@ -487,11 +608,6 @@ pub async fn start_download(
         cancels: state.cancels.clone(),
         permits: state.permits.clone(),
     });
-    let approved = hosts
-        .0
-        .lock()
-        .map_err(|e| AppError::new("LOCK", e))?
-        .clone();
     tauri::async_runtime::spawn(run_download(app, state_arc, task.clone(), rx, approved));
     Ok(task)
 }
@@ -589,4 +705,46 @@ pub fn clear_download(
     tasks.retain(|item| item.id != task_id);
     drop(tasks);
     persist(&state)
+}
+
+#[cfg(test)]
+mod live_download_tests {
+    use super::*;
+    #[tokio::test]
+    #[ignore = "requires public CC0 audio network"]
+    async fn cancels_real_transfer_after_received_bytes_and_cleans_partial_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = Arc::new(DownloadState::open(dir.path().join("downloads.json")).unwrap());
+        let destination = dir.path().join("cancelled.mp3");
+        let task = DownloadTask::queued(
+            "live-cancel",
+            "https://interactive-examples.mdn.mozilla.net/media/cc0-audio/t-rex-roar.mp3",
+            destination.to_str().unwrap(),
+        );
+        state.tasks.lock().unwrap().push(task.clone());
+        let (tx, rx) = oneshot::channel();
+        state.cancels.lock().unwrap().insert(task.id.clone(), tx);
+        let received = std::sync::atomic::AtomicU64::new(0);
+        transfer_download(
+            state.clone(),
+            task.clone(),
+            rx,
+            std::collections::HashSet::from(["interactive-examples.mdn.mozilla.net".into()]),
+            |progress| {
+                if progress.status == "downloading" && progress.downloaded > 0 {
+                    received.store(progress.downloaded, std::sync::atomic::Ordering::SeqCst);
+                    if let Some(sender) = state.cancels.lock().unwrap().remove("live-cancel") {
+                        let _ = sender.send(());
+                    }
+                }
+            },
+            |_| {},
+        )
+        .await;
+        assert!(received.load(std::sync::atomic::Ordering::SeqCst) > 0);
+        let tasks = load_tasks(&state.path).unwrap();
+        assert_eq!(tasks[0].status, "cancelled");
+        assert!(!destination.exists());
+        assert!(!temp_path(&destination, &task.id).unwrap().exists());
+    }
 }

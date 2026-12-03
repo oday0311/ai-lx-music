@@ -121,7 +121,9 @@ export function normalizeSearch(source: SourceId, raw: unknown, page: number): S
       name,
       singer,
       source,
-      songmid: source === 'kg' ? row.Audioid : sourceId,
+      songmid:
+        source === 'kg' ? row.Audioid : source === 'mg' ? (row.songId ?? sourceId) : sourceId,
+      copyrightId: source === 'mg' ? row.copyrightId : undefined,
       albumId:
         source === 'kw' ? row.ALBUMID : source === 'wy' ? row.al?.id : (row.AlbumID ?? row.albumId),
       albumName: album,
