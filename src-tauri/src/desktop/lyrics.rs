@@ -1,6 +1,38 @@
 use super::settings::{self, Area, Position};
-use tauri::{AppHandle, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
+use tauri::{
+    AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
+    WebviewWindowBuilder,
+};
 pub const LABEL: &str = "desktop-lyrics";
+
+// Tao on macOS reports physical coordinates using the originating display's scale.
+// Convert each input separately to the common AppKit point coordinate space.
+fn layout_position(p: PhysicalPosition<i32>, scale: f64) -> Position {
+    #[cfg(target_os = "macos")]
+    let p = p.to_logical::<i32>(scale);
+    #[cfg(not(target_os = "macos"))]
+    let _ = scale;
+    Position { x: p.x, y: p.y }
+}
+fn layout_size(s: PhysicalSize<u32>, scale: f64) -> (u32, u32) {
+    #[cfg(target_os = "macos")]
+    let s = s.to_logical::<u32>(scale);
+    #[cfg(not(target_os = "macos"))]
+    let _ = scale;
+    (s.width, s.height)
+}
+fn native_position(p: Position) -> tauri::Position {
+    #[cfg(target_os = "macos")]
+    return tauri::LogicalPosition::new(p.x, p.y).into();
+    #[cfg(not(target_os = "macos"))]
+    return PhysicalPosition::new(p.x, p.y).into();
+}
+pub fn position(window: &WebviewWindow) -> tauri::Result<Position> {
+    Ok(layout_position(
+        window.outer_position()?,
+        window.scale_factor()?,
+    ))
+}
 
 pub fn visible(app: &AppHandle) -> tauri::Result<bool> {
     app.get_webview_window(LABEL)
@@ -26,7 +58,7 @@ pub fn set_visible(app: &AppHandle, show: bool, saved: Option<Position>) -> taur
     if !show {
         return window.hide();
     }
-    let size = window.outer_size()?;
+    let size = layout_size(window.outer_size()?, window.scale_factor()?);
     let mut monitors = window.available_monitors()?;
     if let Some(primary) = window.primary_monitor()? {
         monitors.insert(0, primary);
@@ -35,16 +67,18 @@ pub fn set_visible(app: &AppHandle, show: bool, saved: Option<Position>) -> taur
         .iter()
         .map(|m| {
             let r = m.work_area();
+            let origin = layout_position(r.position, m.scale_factor());
+            let (width, height) = layout_size(r.size, m.scale_factor());
             Area {
-                x: r.position.x,
-                y: r.position.y,
-                width: r.size.width,
-                height: r.size.height,
+                x: origin.x,
+                y: origin.y,
+                width,
+                height,
             }
         })
         .collect();
-    if let Some(pos) = settings::place(saved, &areas, (size.width, size.height)) {
-        window.set_position(PhysicalPosition::new(pos.x, pos.y))?;
+    if let Some(pos) = settings::place(saved, &areas, size) {
+        window.set_position(native_position(pos))?;
     }
     show_without_activation(|v| window.set_focusable(v), || window.show())
 }
@@ -69,6 +103,41 @@ fn show_without_activation(
 mod tests {
     use super::*;
     use std::cell::Cell;
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn restores_across_retina_and_standard_displays_in_both_directions() {
+        // The external display starts at 1440 points. Work areas and saved window
+        // positions are reported in the physical pixels of their originating screen.
+        for (save_scale, open_scale, origin_px, screen_px, saved_px) in
+            [(1.0, 2.0, 1440, 1920, 1800), (2.0, 1.0, 2880, 3840, 3600)]
+        {
+            let saved = layout_position(
+                PhysicalPosition::new(saved_px, (90.0 * save_scale) as i32),
+                save_scale,
+            );
+            let origin = layout_position(PhysicalPosition::new(origin_px, 0), save_scale);
+            let (width, height) = layout_size(
+                PhysicalSize::new(screen_px, (1080.0 * save_scale) as u32),
+                save_scale,
+            );
+            let area = Area {
+                x: origin.x,
+                y: origin.y,
+                width,
+                height,
+            };
+            let size = layout_size(
+                PhysicalSize::new((700.0 * open_scale) as u32, (140.0 * open_scale) as u32),
+                open_scale,
+            );
+            // Tao converts the requested position using the window's pre-move scale.
+            let restored = settings::place(Some(saved), &[area], size).unwrap();
+            let actual = native_position(restored).to_logical::<i32>(open_scale);
+            assert_eq!((actual.x, actual.y), (1800, 90));
+            let edge = settings::place(Some(Position { x: 4000, y: 2000 }), &[area], size).unwrap();
+            assert_eq!((edge.x, edge.y), (2660, 940));
+        }
+    }
     #[test]
     fn showing_never_activates_but_allows_deliberate_focus_afterward() {
         let focusable = Cell::new(true);

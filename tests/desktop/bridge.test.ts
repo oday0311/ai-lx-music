@@ -1,7 +1,7 @@
 import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest'
-import { initDesktop, stopDesktop } from '../../src/features/desktop/store'
+import { initDesktop, retryDesktopPublish, stopDesktop } from '../../src/features/desktop/store'
 import type { DesktopPlayerState } from '../../src/features/desktop/types'
 import { initPlayer, player, setOnlineResolver } from '../../src/features/player/store'
 import type { Track } from '../../src/domain/music'
@@ -169,4 +169,65 @@ it('unregisters a pending listener when the main view has already unmounted', as
   await started
   expect(handlers.size).toBe(0)
   expect(edge.invoke).not.toHaveBeenCalled()
+})
+
+it('retries a transient failure even when paused on an unchanged lyric', async () => {
+  await initDesktop()
+  await flushPromises()
+  vi.useFakeTimers()
+  try {
+    edge.invoke.mockRejectedValueOnce(new Error('temporarily unavailable'))
+    player.playing = false
+    await nextTick()
+    await vi.advanceTimersByTimeAsync(5000)
+    expect(published.at(-1)?.playing).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('bounds automatic retries and allows manual recovery for the last projection', async () => {
+  await initDesktop()
+  await flushPromises()
+  vi.useFakeTimers()
+  try {
+    edge.invoke.mockClear().mockRejectedValue(new Error('offline'))
+    player.playing = false
+    await nextTick()
+    await vi.runAllTimersAsync()
+    expect(edge.invoke.mock.calls.length).toBe(4)
+    edge.invoke.mockResolvedValue(undefined)
+    retryDesktopPublish()
+    await Promise.resolve()
+    expect(edge.invoke).toHaveBeenCalledTimes(5)
+    expect(edge.invoke.mock.lastCall?.[1].state.playing).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('supersedes a scheduled retry on change and cancels it on teardown', async () => {
+  await initDesktop()
+  await flushPromises()
+  vi.useFakeTimers()
+  try {
+    edge.invoke.mockRejectedValueOnce(new Error('offline'))
+    player.progress = 3
+    await nextTick()
+    await Promise.resolve()
+    player.progress = 0
+    await nextTick()
+    await vi.runAllTimersAsync()
+    expect(published.map((s) => s.currentLine)).toEqual(['First', ''])
+    edge.invoke.mockRejectedValueOnce(new Error('offline'))
+    player.progress = 1
+    await nextTick()
+    await Promise.resolve()
+    const calls = edge.invoke.mock.calls.length
+    stopDesktop()
+    await vi.runAllTimersAsync()
+    expect(edge.invoke).toHaveBeenCalledTimes(calls)
+  } finally {
+    vi.useRealTimers()
+  }
 })

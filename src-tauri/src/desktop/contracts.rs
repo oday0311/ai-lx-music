@@ -6,6 +6,7 @@ pub fn command_allowed(label: &str, command: &str) -> bool {
         "desktop_get_status" | "desktop_update_settings" | "desktop_publish_player" => {
             label == "main"
         }
+        "desktop_subscribe_lyrics" | "desktop_unsubscribe_lyrics" => label == "desktop-lyrics",
         "desktop_get_lyrics" | "desktop_player_action" | "desktop_hide_lyrics" => {
             matches!(label, "main" | "desktop-lyrics")
         }
@@ -32,7 +33,7 @@ pub enum LyricStatus {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DesktopPlayerState {
-    pub track_id: String,
+    pub has_track: bool,
     pub title: String,
     pub singer: String,
     pub playing: bool,
@@ -45,7 +46,7 @@ pub struct DesktopPlayerState {
 }
 impl DesktopPlayerState {
     pub fn allows(&self, action: DesktopAction) -> bool {
-        !self.track_id.is_empty()
+        self.has_track
             && match action {
                 DesktopAction::Toggle => !self.loading,
                 DesktopAction::Previous => self.can_previous,
@@ -61,15 +62,14 @@ pub struct DesktopLyricsSnapshot {
 }
 impl DesktopLyricsSnapshot {
     pub fn publish(&mut self, state: DesktopPlayerState) -> Result<()> {
-        if state.track_id.chars().nth(1024).is_some()
-            || [
-                &state.title,
-                &state.singer,
-                &state.current_line,
-                &state.next_line,
-            ]
-            .iter()
-            .any(|s| s.chars().nth(4096).is_some())
+        if [
+            &state.title,
+            &state.singer,
+            &state.current_line,
+            &state.next_line,
+        ]
+        .iter()
+        .any(|s| s.chars().nth(4096).is_some())
         {
             return Err(AppError::new("desktop-state", "播放器状态文本过长"));
         }

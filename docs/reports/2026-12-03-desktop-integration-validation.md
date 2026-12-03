@@ -6,9 +6,9 @@
 
 - 系统托盘显示当前曲目和播放状态，可恢复主窗口、播放或暂停、切歌、显示或隐藏桌面歌词和退出。默认关闭主窗口即退出。只有启用了关闭到托盘且托盘可用时，关窗才隐藏主窗口。
 - 全局快捷键默认关闭。启用后，`CommandOrControl+Alt+Space` 播放或暂停，`CommandOrControl+Alt+Left` 切至上一首，`CommandOrControl+Alt+Right` 切至下一首。只响应按下事件。注册失败会撤销本次成功注册的组合，关闭开关时注销本应用注册的组合。
-- 歌词默认隐藏。浮窗置顶、无边框，使用不透明背景，显示曲目、当前和下一行歌词。支持拖动、播放或暂停、关闭。重新打开时按当前显示器可见范围恢复位置。
+- 歌词默认隐藏。浮窗置顶、无边框，使用不透明背景，显示曲目、当前和下一行歌词。支持拖动、播放或暂停、关闭。重新打开时按当前显示器可见范围恢复位置。macOS 以逻辑点保存和恢复；旧版物理坐标缺少显示器缩放信息，升级后首次开启会使用默认可见位置，其他偏好继续生效。
 - 偏好独立保存在应用数据目录下的 `desktop-settings.json`。后台播放、全局快捷键和歌词可见性默认均为 `false`，歌词位置默认 `null`。设置原子写入。损坏或不可读时使用默认值并报告错误，单纯读取保留磁盘原文件。
-- 主窗口 `main` 持有播放器、音乐库和音源。只有主窗口可以调用 `desktop_get_status`、`desktop_update_settings` 和 `desktop_publish_player`。`desktop-lyrics` 从独立入口 `lyrics.html` 加载，可调用 `desktop_get_lyrics`、`desktop_player_action` 和 `desktop_hide_lyrics`，窗口权限仅含事件监听、取消监听与拖动。文件导入、下载、HTTP、音源授权及资料库写入均限制在歌词浮窗之外。
+- 主窗口 `main` 持有播放器、音乐库和音源。只有主窗口可以调用 `desktop_get_status`、`desktop_update_settings` 和 `desktop_publish_player`。`desktop-lyrics` 从独立入口 `lyrics.html` 加载，可调用 `desktop_get_lyrics`、`desktop_player_action` 和 `desktop_hide_lyrics`，仅歌词窗口可调用 `desktop_subscribe_lyrics` 与 `desktop_unsubscribe_lyrics`。注册专用 IPC Channel 时取得初始快照，后续更新通过同一 Channel 送达。窗口 capability 仅授权拖动。文件导入、下载、HTTP、音源授权及资料库写入均限制在歌词浮窗之外。
 - 托盘、快捷键与浮窗共用播放动作检查。播放动作和桌面状态定向发给主窗口，带递增版本的歌词快照定向发给歌词浮窗。浮窗只接受版本号高于已接收快照的更新。
 
 ## 自动化与打包

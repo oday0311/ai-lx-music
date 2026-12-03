@@ -58,6 +58,8 @@ pub fn run() {
             desktop::desktop_update_settings,
             desktop::desktop_publish_player,
             desktop::desktop_get_lyrics,
+            desktop::desktop_subscribe_lyrics,
+            desktop::desktop_unsubscribe_lyrics,
             desktop::desktop_player_action,
             desktop::desktop_hide_lyrics,
             benchmark::benchmark_download,

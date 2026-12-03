@@ -5,7 +5,7 @@ import { useDesktopLyrics } from './lyrics-store'
 const { snapshot, loading, readError, actionError, retryRead, toggle, hide, drag } =
   useDesktopLyrics()
 const state = computed(() => snapshot.value?.state)
-const song = computed(() => (state.value?.trackId ? state.value : undefined))
+const song = computed(() => (state.value?.hasTrack ? state.value : undefined))
 const message = computed(() => {
   if (loading.value && !snapshot.value) return '正在同步播放状态…'
   if (!song.value) return '未播放歌曲'

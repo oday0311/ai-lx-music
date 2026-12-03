@@ -11,6 +11,9 @@ pub struct DesktopSettings {
     pub close_to_tray: bool,
     pub global_shortcuts: bool,
     pub lyrics_visible: bool,
+    // Legacy macOS positions lack a monitor scale. Preserve the other settings and
+    // fall back to the default visible location until a position in points is saved.
+    #[cfg_attr(target_os = "macos", serde(rename = "lyricsPositionPoints"))]
     pub lyrics_position: Option<Position>,
 }
 #[derive(Default, Deserialize)]

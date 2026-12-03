@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core'
+import { Channel, invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { onMounted, onUnmounted, shallowRef, ref } from 'vue'
 import type { DesktopLyricsSnapshot } from './types'
@@ -18,10 +18,8 @@ function isSnapshot(value: unknown): value is DesktopLyricsSnapshot {
     return false
   const state = value.state
   return (
-    ['trackId', 'title', 'singer', 'currentLine', 'nextLine'].every(
-      (key) => typeof state[key] === 'string',
-    ) &&
-    ['playing', 'loading', 'canPrevious', 'canNext'].every(
+    ['title', 'singer', 'currentLine', 'nextLine'].every((key) => typeof state[key] === 'string') &&
+    ['hasTrack', 'playing', 'loading', 'canPrevious', 'canNext'].every(
       (key) => typeof state[key] === 'boolean',
     ) &&
     ['idle', 'loading', 'ready', 'empty', 'error'].some((status) => status === state.lyricStatus)
@@ -38,7 +36,11 @@ export function useDesktopLyrics() {
   const readError = ref('')
   const actionError = ref('')
   let active = false
-  let unlisten: (() => void) | undefined
+  let subscription: Channel<unknown> | undefined
+
+  function unsubscribe(channel: Channel<unknown>) {
+    void invoke('desktop_unsubscribe_lyrics', { channelId: channel.id }).catch(() => {})
+  }
 
   function receive(value: unknown) {
     if (!active || !isSnapshot(value) || value.revision <= (snapshot.value?.revision ?? -1)) return
@@ -49,23 +51,19 @@ export function useDesktopLyrics() {
   async function retryRead() {
     if (!active || loading.value) return
     loading.value = true
+    const channel = new Channel<unknown>(receive)
     try {
-      if (!unlisten) {
-        const dispose = await getCurrentWebviewWindow().listen(
-          'desktop-lyrics-state',
-          ({ payload }) => receive(payload),
-        )
-        if (!active) {
-          await dispose()
-          return
-        }
-        unlisten = dispose
+      const initial = await invoke('desktop_subscribe_lyrics', { channel })
+      if (!active) {
+        unsubscribe(channel)
+        return
       }
-      const initial = await invoke('desktop_get_lyrics')
       if (!isSnapshot(initial)) throw new Error('无法读取桌面歌词')
+      subscription = channel
       receive(initial)
     } catch {
-      if (active && !snapshot.value) readError.value = '无法读取桌面歌词'
+      unsubscribe(channel)
+      if (active) readError.value = '无法读取桌面歌词'
     } finally {
       if (active) loading.value = false
     }
@@ -78,8 +76,7 @@ export function useDesktopLyrics() {
 
   onUnmounted(() => {
     active = false
-    // Tauri removes the listener locally before its native unlisten request.
-    void Promise.resolve(unlisten?.()).catch(() => {})
+    if (subscription) unsubscribe(subscription)
   })
 
   async function request(operation: () => Promise<void>, fallback: string) {
@@ -93,7 +90,7 @@ export function useDesktopLyrics() {
 
   function toggle() {
     const state = snapshot.value?.state
-    if (!state?.trackId || state.loading) return
+    if (!state?.hasTrack || state.loading) return
     return request(() => invoke('desktop_player_action', { action: 'toggle' }), '无法控制播放')
   }
 

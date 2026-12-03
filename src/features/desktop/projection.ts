@@ -43,7 +43,7 @@ export function projectDesktopPlayer(
   const active = lyricStatus === 'ready' ? lyricAt(lines, input.progress) : -1
 
   return {
-    trackId: bounded(track?.id ?? '', 1024),
+    hasTrack: !!track,
     title: bounded(track?.name ?? '', 4096),
     singer: bounded(track?.singer ?? '', 4096),
     playing: !!track && input.playing,

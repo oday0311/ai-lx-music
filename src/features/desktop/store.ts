@@ -23,6 +23,17 @@ interface Connection {
 let connection: Connection | undefined
 let pendingState: DesktopPlayerState | undefined
 let publishing = false
+let attempts = 0
+let retryTimer: ReturnType<typeof setTimeout> | undefined
+const retryDelays = [250, 1000, 3000]
+
+export function retryDesktopPublish() {
+  if (!connection) return
+  clearTimeout(retryTimer)
+  attempts = 0
+  pendingState = projection.value
+  void publishPending()
+}
 
 const lines = computed(() => parseDesktopLyrics(player.lyric))
 const projection = computed(() => projectDesktopPlayer(player, lines.value))
@@ -45,8 +56,14 @@ async function publishPending() {
       await invoke('desktop_publish_player', { state })
       if (connection === active) desktop.publishError = ''
     } catch (error) {
-      if (connection === active)
-        desktop.publishError = '无法同步桌面播放状态。' + errorMessage(error)
+      if (connection !== active) continue
+      desktop.publishError = '无法同步桌面播放状态。' + errorMessage(error)
+      // A newer projection already queued while this request was in flight.
+      if (pendingState) continue
+      pendingState = state
+      const delay = retryDelays[attempts++]
+      if (delay !== undefined) retryTimer = setTimeout(publishPending, delay)
+      break
     }
   }
   publishing = false
@@ -98,14 +115,7 @@ async function start(active: Connection) {
 
   const status = readStatus(active)
   active.cleanup.push(
-    watch(
-      () => JSON.stringify(projection.value),
-      () => {
-        pendingState = projection.value
-        void publishPending()
-      },
-      { immediate: true },
-    ),
+    watch(() => JSON.stringify(projection.value), retryDesktopPublish, { immediate: true }),
   )
   await status
 }
@@ -127,6 +137,7 @@ export function stopDesktop() {
   const active = connection
   connection = undefined
   pendingState = undefined
+  clearTimeout(retryTimer)
   for (const dispose of active?.cleanup ?? []) {
     // Tauri removes the listener locally before its native unlisten request.
     void Promise.resolve(dispose()).catch(() => {})

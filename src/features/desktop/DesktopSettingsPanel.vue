@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { isTauri } from '@tauri-apps/api/core'
-import { desktop, refreshDesktopStatus, updateDesktopSettings } from './store'
+import { desktop, retryDesktopPublish, refreshDesktopStatus, updateDesktopSettings } from './store'
 import type { DesktopSettingsPatch } from './types'
 
 const available = isTauri()
@@ -71,7 +71,10 @@ function change(key: keyof DesktopSettingsPatch, event: Event) {
         重新读取设置
       </button>
     </div>
-    <p v-if="desktop.publishError" class="notice error" role="alert">{{ desktop.publishError }}</p>
+    <div v-if="desktop.publishError">
+      <p class="notice error" role="alert">{{ desktop.publishError }}</p>
+      <button type="button" class="button" @click="retryDesktopPublish">重新同步播放状态</button>
+    </div>
   </section>
 </template>
 

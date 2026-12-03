@@ -5,7 +5,8 @@ export interface DesktopSettings {
   closeToTray: boolean
   globalShortcuts: boolean
   lyricsVisible: boolean
-  lyricsPosition: { x: number; y: number } | null
+  lyricsPositionPoints?: { x: number; y: number } | null
+  lyricsPosition?: { x: number; y: number } | null
 }
 
 export type DesktopSettingsPatch = Partial<
@@ -20,7 +21,7 @@ export interface DesktopStatus {
 }
 
 export interface DesktopPlayerState {
-  trackId: string
+  hasTrack: boolean
   title: string
   singer: string
   playing: boolean

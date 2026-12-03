@@ -41,7 +41,7 @@ it.each([
 
 it('provides no controls for an absent selection, even if a queue exists', () => {
   expect(projectDesktopPlayer({ ...input, index: -1 })).toEqual({
-    trackId: '',
+    hasTrack: false,
     title: '',
     singer: '',
     playing: false,
@@ -71,7 +71,7 @@ it('bounds all text by Unicode scalar values without splitting emoji', () => {
       lyric: '[00:01]' + long + '\n[00:03]' + long,
     }),
   ).toEqual({
-    trackId: '🎵'.repeat(1024),
+    hasTrack: true,
     title: bounded,
     singer: 'A\uFFFD' + '🎵'.repeat(4094),
     playing: true,

@@ -1,16 +1,24 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { beforeEach, expect, it, vi } from 'vitest'
 import DesktopLyrics from '../../src/features/desktop/DesktopLyrics.vue'
-import type { DesktopLyricsSnapshot, DesktopPlayerState } from '../../src/features/desktop/types'
+import type { DesktopLyricsSnapshot } from '../../src/features/desktop/types'
 
-const edge = vi.hoisted(() => ({ invoke: vi.fn(), listen: vi.fn(), startDragging: vi.fn() }))
-vi.mock('@tauri-apps/api/core', () => ({ invoke: edge.invoke }))
+const edge = vi.hoisted(() => ({ invoke: vi.fn(), startDragging: vi.fn() }))
+vi.mock('@tauri-apps/api/core', () => ({
+  invoke: edge.invoke,
+  Channel: class {
+    id = 37
+    constructor(handler: (snapshot: unknown) => void) {
+      receive = handler
+    }
+  },
+}))
 vi.mock('@tauri-apps/api/webviewWindow', () => ({
-  getCurrentWebviewWindow: () => ({ listen: edge.listen, startDragging: edge.startDragging }),
+  getCurrentWebviewWindow: () => ({ startDragging: edge.startDragging }),
 }))
 
-const baseState: DesktopPlayerState = {
-  trackId: 'kw:1',
+const baseState: DesktopLyricsSnapshot['state'] = {
+  hasTrack: true,
   title: 'Song',
   singer: 'Singer',
   playing: false,
@@ -22,15 +30,7 @@ const baseState: DesktopPlayerState = {
   lyricStatus: 'ready',
 }
 let receive: (snapshot: unknown) => void
-let unlisten: ReturnType<typeof vi.fn>
 beforeEach(() => {
-  unlisten = vi.fn()
-  edge.listen.mockReset()
-  edge.listen.mockImplementation(async (name, handler) => {
-    expect(name).toBe('desktop-lyrics-state')
-    receive = (payload) => handler({ payload })
-    return unlisten
-  })
   edge.invoke.mockReset()
   edge.invoke.mockResolvedValue({ revision: 0, state: baseState })
   edge.startDragging.mockReset()
@@ -40,7 +40,7 @@ beforeEach(() => {
 it('keeps the newest valid event when the initial request resolves later', async () => {
   let finish!: (snapshot: DesktopLyricsSnapshot) => void
   edge.invoke.mockImplementationOnce((name) => {
-    expect(name).toBe('desktop_get_lyrics')
+    expect(name).toBe('desktop_subscribe_lyrics')
     return new Promise((resolve) => {
       finish = resolve
     })
@@ -54,9 +54,9 @@ it('keeps the newest valid event when the initial request resolves later', async
   await flushPromises()
   expect(wrapper.text()).toContain('New')
   expect(wrapper.text()).not.toMatch(/Old|Malformed|Duplicate/)
-  unlisten.mockRejectedValueOnce(new Error('webview closed'))
+  edge.invoke.mockRejectedValueOnce(new Error('webview closed'))
   wrapper.unmount()
-  expect(unlisten).toHaveBeenCalledOnce()
+  expect(edge.invoke).toHaveBeenCalledWith('desktop_unsubscribe_lyrics', { channelId: 37 })
   await flushPromises()
 })
 
@@ -72,7 +72,7 @@ it('accepts revision zero and renders song and lyric strings as text', async () 
 })
 
 it.each([
-  [{ trackId: '', lyricStatus: 'idle' }, '未播放歌曲', true],
+  [{ hasTrack: false, lyricStatus: 'idle' }, '未播放歌曲', true],
   [{ loading: true, lyricStatus: 'loading' }, '正在加载歌词', true],
   [{ lyricStatus: 'empty' }, '暂无歌词', false],
   [{ lyricStatus: 'error' }, '歌词加载失败', false],
@@ -114,38 +114,39 @@ it('shows an action error and clears it after a successful retry', async () => {
   expect(wrapper.find('[role="alert"]').exists()).toBe(false)
 })
 
-it('reconnects the same mounted lyrics window after a transient listener failure', async () => {
-  edge.listen.mockRejectedValueOnce(new Error('temporarily unavailable'))
+it('reconnects the same mounted lyrics window after a transient subscription failure', async () => {
+  edge.invoke.mockRejectedValueOnce(new Error('temporarily unavailable'))
   const wrapper = mount(DesktopLyrics)
   await flushPromises()
   expect(wrapper.text()).toContain('无法读取桌面歌词')
-  expect(edge.invoke).not.toHaveBeenCalled()
 
   const retry = wrapper.findAll('button').find((button) => button.text() === '重试')
   expect(retry?.exists()).toBe(true)
   await retry?.trigger('click')
   await flushPromises()
-  expect(edge.invoke.mock.calls).toEqual([['desktop_get_lyrics']])
+  expect(
+    edge.invoke.mock.calls.filter(([name]) => name === 'desktop_subscribe_lyrics'),
+  ).toHaveLength(2)
   expect(wrapper.text()).toContain('First')
   receive({ revision: 1, state: { ...baseState, currentLine: 'Reconnected' } })
   await flushPromises()
   expect(wrapper.text()).toContain('Reconnected')
   expect(wrapper.text()).not.toContain('无法读取桌面歌词')
   wrapper.unmount()
-  expect(unlisten).toHaveBeenCalledOnce()
+  expect(edge.invoke).toHaveBeenCalledWith('desktop_unsubscribe_lyrics', { channelId: 37 })
 })
 
-it('retries a failed lyrics read through the registered listener', async () => {
-  edge.invoke.mockRejectedValueOnce(new Error('temporary read failure'))
+it('releases a subscription when registration resolves after unmount', async () => {
+  let finish!: (value: DesktopLyricsSnapshot) => void
+  edge.invoke.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        finish = resolve
+      }),
+  )
   const wrapper = mount(DesktopLyrics)
-  await flushPromises()
-
-  const retry = wrapper.findAll('button').find((button) => button.text() === '重试')
-  expect(retry?.exists()).toBe(true)
-  await retry?.trigger('click')
-  await flushPromises()
-  expect(edge.invoke.mock.calls).toEqual([['desktop_get_lyrics'], ['desktop_get_lyrics']])
-  expect(edge.listen).toHaveBeenCalledOnce()
-  expect(wrapper.text()).toContain('First')
   wrapper.unmount()
+  finish({ revision: 0, state: baseState })
+  await flushPromises()
+  expect(edge.invoke).toHaveBeenCalledWith('desktop_unsubscribe_lyrics', { channelId: 37 })
 })

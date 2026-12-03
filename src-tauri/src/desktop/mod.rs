@@ -23,11 +23,34 @@ mod tests {
         assert!(!command_allowed("main", "unknown"));
     }
     #[test]
+    fn lyrics_capability_only_permits_dragging() {
+        let cap: serde_json::Value =
+            serde_json::from_str(include_str!("../../capabilities/desktop-lyrics.json")).unwrap();
+        assert_eq!(
+            cap["permissions"],
+            serde_json::json!(["core:window:allow-start-dragging"])
+        );
+        for cmd in ["desktop_subscribe_lyrics", "desktop_unsubscribe_lyrics"] {
+            assert!(command_allowed("desktop-lyrics", cmd));
+            assert!(!command_allowed("main", cmd));
+            assert!(!command_allowed("unknown", cmd));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn legacy_physical_position_without_monitor_scale_uses_safe_default() {
+        let old: DesktopSettings =
+            serde_json::from_str(r#"{"lyricsPosition":{"x":3600,"y":140},"closeToTray":true}"#)
+                .unwrap();
+        assert!(old.close_to_tray);
+        assert!(old.lyrics_position.is_none());
+    }
+    #[test]
     fn gates_and_snapshot_revision() {
         assert!(serde_json::from_str::<DesktopAction>("\"skip\"").is_err());
         let mut state = DesktopPlayerState::default();
         assert!(!state.allows(DesktopAction::Toggle));
-        state.track_id = "曲".repeat(1024);
+        state.has_track = true;
         assert!(state.allows(DesktopAction::Toggle));
         state.loading = true;
         state.can_next = true;
@@ -41,7 +64,7 @@ mod tests {
         assert!(snapshot.publish(state.clone()).is_err());
         assert_eq!(snapshot.revision, 1);
         state.title.clear();
-        state.track_id.push('x');
+        state.next_line = "x".repeat(4097);
         assert!(snapshot.publish(state).is_err());
         snapshot.publish(DesktopPlayerState::default()).unwrap();
         assert_eq!(snapshot.revision, 2);
@@ -54,7 +77,7 @@ mod tests {
         assert!(err.is_none());
         assert_eq!(
             serde_json::to_value(&settings).unwrap(),
-            serde_json::json!({"lyricsPosition":null,"closeToTray":false,"lyricsVisible":false,"globalShortcuts":false})
+            serde_json::json!({(if cfg!(target_os="macos") {"lyricsPositionPoints"} else {"lyricsPosition"}):null,"closeToTray":false,"lyricsVisible":false,"globalShortcuts":false})
         );
         save(&path, &settings).unwrap();
         let before = std::fs::read(&path).unwrap();
@@ -121,6 +144,7 @@ use std::{
         Mutex,
     },
 };
+use tauri::ipc::Channel;
 use tauri::{
     AppHandle, Emitter, Manager, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent,
 };
@@ -137,6 +161,7 @@ struct Desktop {
     path: PathBuf,
     status: Mutex<DesktopStatus>,
     player: Mutex<DesktopLyricsSnapshot>,
+    subscriber: Mutex<Option<Channel<DesktopLyricsSnapshot>>>,
     // Acquired only by background operations. UI callbacks read status/player independently.
     owned: Mutex<Vec<&'static str>>,
     tray: Option<tray::Tray>,
@@ -232,8 +257,7 @@ fn update(app: &AppHandle, change: Change) -> Result<DesktopStatus> {
         if !after.lyrics_visible {
             if let Some(w) = app.get_webview_window(lyrics::LABEL) {
                 if w.is_visible().map_err(fail)? {
-                    let p = w.outer_position().map_err(fail)?;
-                    after.lyrics_position = Some(Position { x: p.x, y: p.y });
+                    after.lyrics_position = Some(lyrics::position(&w).map_err(fail)?);
                 }
             }
         }
@@ -300,9 +324,38 @@ pub async fn desktop_publish_player(
         p.publish(state)?;
         p.clone()
     };
-    app.emit_to(lyrics::LABEL, "desktop-lyrics-state", snapshot)
-        .map_err(fail)?;
+    let channel = d.subscriber.lock().unwrap().clone();
+    if let Some(channel) = channel {
+        channel.send(snapshot).map_err(fail)?;
+    }
     d.refresh()
+}
+#[tauri::command]
+pub fn desktop_subscribe_lyrics(
+    window: WebviewWindow,
+    app: AppHandle,
+    channel: Channel<DesktopLyricsSnapshot>,
+) -> Result<DesktopLyricsSnapshot> {
+    authorize(&window, "desktop_subscribe_lyrics")?;
+    let desktop = app.state::<Desktop>();
+    desktop.subscriber.lock().unwrap().replace(channel);
+    let initial = desktop.player.lock().unwrap().clone();
+    Ok(initial)
+}
+#[tauri::command]
+pub fn desktop_unsubscribe_lyrics(
+    window: WebviewWindow,
+    app: AppHandle,
+    channel_id: u32,
+) -> Result<()> {
+    authorize(&window, "desktop_unsubscribe_lyrics")?;
+    let desktop = app.state::<Desktop>();
+    desktop
+        .subscriber
+        .lock()
+        .unwrap()
+        .take_if(|channel| channel.id() == channel_id);
+    Ok(())
 }
 #[tauri::command]
 pub fn desktop_get_lyrics(window: WebviewWindow, app: AppHandle) -> Result<DesktopLyricsSnapshot> {
@@ -374,6 +427,7 @@ pub fn setup(app: &AppHandle, path: PathBuf) {
         path,
         status: Mutex::new(status),
         player: Default::default(),
+        subscriber: Default::default(),
         owned: Default::default(),
         tray,
         rendering: Default::default(),
@@ -465,6 +519,9 @@ pub fn window_event(window: &Window, event: &WindowEvent) {
                 let _ = hide(&app);
             });
         }
+        (lyrics::LABEL, WindowEvent::Destroyed) => {
+            d.subscriber.lock().unwrap().take();
+        }
         (lyrics::LABEL, WindowEvent::Moved(_)) => {
             let sequence = d.move_sequence.fetch_add(1, Ordering::Relaxed) + 1;
             let app = app.clone();
@@ -494,8 +551,8 @@ fn persist_position(app: &AppHandle) {
     let Some(w) = app.get_webview_window(lyrics::LABEL) else {
         return;
     };
-    let p = match w.outer_position() {
-        Ok(p) => Position { x: p.x, y: p.y },
+    let p = match lyrics::position(&w) {
+        Ok(p) => p,
         Err(e) => {
             d.report(app, &e.to_string());
             return;
