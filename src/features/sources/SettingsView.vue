@@ -16,6 +16,7 @@ import { computed, ref } from 'vue'
 import Icon from '../../components/Icon.vue'
 import { sourceCatalog } from './catalog'
 import BenchmarkPanel from '../source-benchmark/BenchmarkPanel.vue'
+import DesktopSettingsPanel from '../desktop/DesktopSettingsPanel.vue'
 import { benchmark } from '../source-benchmark/store'
 import { sourceHostApprovals } from './hostApprovals'
 const pendingHosts = computed(() =>
@@ -125,6 +126,7 @@ async function removeScript() {
         {{ library.data.settings.theme === 'light' ? '切换深色' : '切换浅色' }}
       </button>
     </div>
+    <DesktopSettingsPanel />
     <div class="settings-card">
       <div>
         <h3>从音源仓库获取最新脚本</h3>

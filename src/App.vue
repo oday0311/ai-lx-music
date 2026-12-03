@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { onMounted, watch, ref } from 'vue'
+import { onMounted, onBeforeUnmount, watch, ref } from 'vue'
 import { library, initLibrary } from './features/library/store'
 import { initPlayer, setVolume, player } from './features/player/store'
 import { initSources } from './features/sources/store'
 import { initDownloads } from './features/downloads/store'
+import { initDesktop, stopDesktop } from './features/desktop/store'
 import { health, native } from './platform/desktop'
 import AppSidebar from './components/AppSidebar.vue'
 import PlayerBar from './features/player/PlayerBar.vue'
@@ -20,6 +21,7 @@ watch(
 )
 onMounted(async () => {
   initPlayer()
+  void initDesktop()
   await initLibrary()
   await initSources()
   await initDownloads()
@@ -31,6 +33,7 @@ onMounted(async () => {
       version.value = '原生服务连接失败'
     }
 })
+onBeforeUnmount(stopDesktop)
 </script>
 <template>
   <div class="app-shell">

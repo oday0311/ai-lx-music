@@ -1,0 +1,120 @@
+:root {
+  color-scheme: dark;
+  background: #151820;
+  color: #f8f8fb;
+  font-family: system-ui, sans-serif;
+}
+
+body {
+  margin: 0;
+}
+
+.desktop-lyrics {
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding: 8px 12px 10px;
+}
+
+.lyrics-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.lyrics-drag {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  min-height: 30px;
+  gap: 8px;
+  user-select: none;
+  cursor: grab;
+}
+
+.lyrics-title,
+.lyrics-singer,
+.lyrics-line,
+.lyrics-next,
+.lyrics-message {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.lyrics-title {
+  font-size: 13px;
+  font-weight: 650;
+}
+
+.lyrics-singer {
+  min-width: 0;
+  flex-shrink: 0;
+  max-width: 42%;
+  color: #b7b9c7;
+  font-size: 12px;
+}
+
+.lyrics-controls {
+  display: flex;
+  gap: 4px;
+}
+
+.lyrics-controls button {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.lyrics-controls button:hover:not(:disabled) {
+  background: #303747;
+  border-color: #4a546a;
+}
+
+.lyrics-controls button:focus-visible {
+  outline: 2px solid #a7bfff;
+  outline-offset: 1px;
+}
+
+.lyrics-controls button:disabled {
+  color: #7e8394;
+  cursor: default;
+}
+
+.lyrics-body {
+  margin-top: 3px;
+  text-align: center;
+}
+
+.lyrics-body p {
+  margin: 0;
+}
+
+.lyrics-line {
+  min-height: 1.35em;
+  font-size: clamp(18px, 3.2vw, 25px);
+  line-height: 1.35;
+  font-weight: 650;
+}
+
+.lyrics-next,
+.lyrics-message {
+  min-height: 1.4em;
+  color: #b7b9c7;
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.lyrics-error {
+  color: #ffc0c4;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
