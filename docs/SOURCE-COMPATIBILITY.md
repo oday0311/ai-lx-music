@@ -21,7 +21,7 @@
 | crypto.aesEncrypt | AES-128/192/256 CBC/ECB，PKCS7 | 尚未覆盖外部脚本联调 |
 | crypto.rsaEncrypt | 1024 位 RSA 公钥 `RSA_NO_PADDING`，同步返回 Buffer | PEM/DER 公钥解析与固定向量测试；输入左侧补零至 128 字节；其他 padding、非 1024 位密钥和超长输入拒绝 |
 | zlib.inflate / deflate | pako，Promise<Buffer> | 原生 hello 往返自检 |
-| musicUrl | 返回 HTTP/HTTPS 字符串，校验 URL | 宿主协议单测；轻量音源酷我整首出声、下载与续传已验证，其他平台实播未全部通过 |
+| musicUrl | 返回 HTTP/HTTPS 字符串，校验 URL | 宿主协议单测；轻量音源酷我整首出声、下载与续传、QQ/网易云样本出声通过；星海 v3.2.22 的酷狗/咪咕样本出声与曲目确认通过，详见 [P0 记录](reports/2026-12-04-p0-followup.md) |
 | lyric / pic | 按manifest声明调用，校验歌词对象/长度与公开图片URL；失败可走酷我/酷狗平台回退 | runtime消息测试、独立取消/错误测试；未激活真实外部脚本验收此能力；平台接口真实验证通过 |
 | openDevTools / 更新提示 | 不支持 | 不赋予脚本系统能力 |
 
