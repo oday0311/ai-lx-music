@@ -1,5 +1,6 @@
 use crate::error::{AppError, Result};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -335,6 +336,16 @@ async fn open_response_inner(
     }
     Err(AppError::new("REDIRECT", "重定向次数过多"))
 }
+const MIGU_DEVICE_ID: &str = "963B7AA0D21511ED807EE5846EC87D20";
+
+// Public client protocol from LX's mg/musicSearch.js; MD5 is required by this API.
+fn migu_search_signature(query: &str, timestamp: &str) -> String {
+    let payload = format!(
+        "{query}6cdc72a439cef99a3418d2a78aa28c73yyapp2d16148780a1dcc7408e06336b98cfd50{MIGU_DEVICE_ID}{timestamp}"
+    );
+    format!("{:x}", Md5::digest(payload.as_bytes()))
+}
+
 fn search_request(source: &str, query: &str, page: u32) -> Result<HttpRequest> {
     if query.trim().is_empty() || query.chars().count() > 200 || page == 0 || page > 1000 {
         return Err(AppError::new("VALIDATION", "搜索词或页码无效"));
@@ -426,7 +437,17 @@ fn search_request(source: &str, query: &str, page: u32) -> Result<HttpRequest> {
                 ("sort", "0"),
                 ("sid", "USS"),
             ]);
-            headers.insert("User-Agent".into(), "Mozilla/5.0 AI-LX-Music/0.1".into());
+            let timestamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|e| AppError::new("TIME", e))?
+                .as_millis()
+                .to_string();
+            headers.insert("uiVersion".into(), "A_music_3.6.1".into());
+            headers.insert("deviceId".into(), MIGU_DEVICE_ID.into());
+            headers.insert("sign".into(), migu_search_signature(query, &timestamp));
+            headers.insert("timestamp".into(), timestamp);
+            headers.insert("channel".into(), "0146921".into());
+            headers.insert("User-Agent".into(), "Mozilla/5.0 (Linux; U; Android 11.0.0; zh-cn; MI 11 Build/OPR1.170623.032) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 Mobile Safari/534.30".into());
             (url, "GET", None)
         }
         _ => return Err(AppError::new("PROVIDER", "该平台搜索尚未迁移")),
@@ -513,6 +534,37 @@ mod tests {
             .url
             .starts_with("https://jadeite.migu.cn/music_search/v3/search/searchAll"));
         assert!(mg.url.contains("pageNo=1"));
+    }
+
+    #[test]
+    fn migu_signature_matches_reference_vectors_for_unicode_and_ascii() {
+        assert_eq!(
+            migu_search_signature("晴天", "1700000000000"),
+            "7ef69f00985e56ac8e4f70d7b50121e2"
+        );
+        assert_eq!(
+            migu_search_signature("hello", "1700000000000"),
+            "0004d001c8e323f5f4321aad38bfad30"
+        );
+        assert_ne!(
+            migu_search_signature("晴天", "1700000000001"),
+            migu_search_signature("晴天", "1700000000000")
+        );
+    }
+
+    #[test]
+    fn migu_search_supplies_time_bound_signature_headers() {
+        let request = search_request("mg", "晴天", 2).unwrap();
+        for header in ["deviceId", "timestamp", "sign", "uiVersion", "channel"] {
+            assert!(request.headers.contains_key(header), "missing {header}");
+        }
+        assert!(request.headers["timestamp"].parse::<u128>().unwrap() > 0);
+        let sign = &request.headers["sign"];
+        assert_eq!(sign.len(), 32);
+        assert!(sign.bytes().all(|b| b.is_ascii_hexdigit()));
+        let url = reqwest::Url::parse(&request.url).unwrap();
+        assert!(url.query_pairs().any(|(k, v)| k == "text" && v == "晴天"));
+        assert!(url.query_pairs().any(|(k, v)| k == "pageNo" && v == "2"));
     }
 
     #[test]
@@ -632,13 +684,15 @@ mod live_tests {
     #[tokio::test]
     #[ignore = "requires live platform network"]
     async fn platform_search_smoke() {
-        for source in ["kw", "kg"] {
+        for source in ["kw", "kg", "mg"] {
             match super::search(source, "piano", 1).await {
                 Ok(value) => {
                     let rows = if source == "kw" {
                         value.get("abslist")
-                    } else {
+                    } else if source == "kg" {
                         value.pointer("/data/lists")
+                    } else {
+                        value.pointer("/songResultData/resultList")
                     };
                     println!(
                         "{source}: result array present={}, returned rows={}",
